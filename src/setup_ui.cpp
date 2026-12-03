@@ -314,6 +314,16 @@ void SetupScreen::DrawWelcome(float width, float height) {
   DrawBackdrop(dl, width, height, {});
   Title(dl, bold_, u, german_ ? "WILLKOMMEN" : "WELCOME");
   const float left = 48 * u, wrap = std::min(width - 2 * left, 900 * u);
+#ifdef __ANDROID__
+  Text(dl, regular_, 24 * u, {left, 150 * u}, kWhite,
+       german_ ? "Hier spielst du Spyro's Adventure, Giants, Swap Force und Trap Team auf deinem Android-GerÃ¤t. "
+                 "Die Einrichtung dauert nur einen Moment: Core of Light sucht deine Discs (ISO-Dateien oder "
+                 "entpackte Ordner), zeigt, wie viel Platz sie brauchen, und installiert die Spiele dazu."
+               : "Here you play Spyro's Adventure, Giants, Swap Force and Trap Team on your Android device. Setting "
+                 "up takes a moment: Core of Light looks for your discs (ISO files or unpacked folders), shows the "
+                 "room they need and installs the games for them.",
+       left + wrap);
+#else
   Text(dl, regular_, 24 * u, {left, 150 * u}, kWhite,
        german_ ? "Hier spielst du alle sechs Skylanders-Spiele der Xbox 360 auf dem PC. Die Einrichtung "
                  "dauert nur einen Moment: Core of Light sucht deine Discs (ISO-Dateien oder entpackte "
@@ -322,6 +332,7 @@ void SetupScreen::DrawWelcome(float width, float height) {
                  "Core of Light looks for your discs (ISO files or unpacked folders), shows the room they "
                  "need and installs the games for them.",
        left + wrap);
+#endif
   Text(dl, regular_, 20 * u, {left, 270 * u}, kDim,
        german_ ? "Spieldaten sind nicht dabei: es braucht deine eigenen Discs als ISO oder entpackten Ordner."
                : "No game data comes with it: it needs your own discs as ISOs or unpacked folders.",

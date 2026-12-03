@@ -747,8 +747,11 @@ bool RemoveGame(size_t game, const Found& found, std::string& error) {
     error = ec.message();
     return false;
   }
-  // The disc copy only: the rom folder itself, never the folder around it (it may be the player's own).
-  if (!found.rom.empty() && IsFile(found.rom / "default.xex")) {
+  // The disc copy Core of Light made (rom in the game's folder in the games folder) only: never a folder elsewhere
+  // ("<key>_rom" may point at the player's own copy, which another app may use too).
+  const fs::path copy = InstallFolder(kGames[game]) / "rom";
+  std::error_code same_ec;
+  if (!found.rom.empty() && IsFile(found.rom / "default.xex") && fs::equivalent(found.rom, copy, same_ec)) {
     fs::remove_all(found.rom, ec);
     if (ec) {
       error = ec.message();

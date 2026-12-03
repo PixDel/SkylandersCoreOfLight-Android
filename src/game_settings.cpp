@@ -10,6 +10,10 @@
 
 #include "games.h"
 #include "platform.h"
+#ifdef __ANDROID__
+#include <chrono>
+#include "android/android_jni.h"
+#endif
 
 namespace coreoflight {
 namespace {
@@ -243,11 +247,22 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   std::error_code ec;
   fs::create_directories(dir, ec);
 #ifdef __ANDROID__
-  // Core of Light for Android can't run a game on the side: its package brings the schema (written by the game's
-  // PC build with --settings_schema when the package is made).
-  (void)workdir;
-  (void)key;
-  const fs::path schema = exe.parent_path() / "settings_schema.json";
+  // Core of Light for Android: the game's Android build writes its schema once (its own defaults, its settings
+  // file), started in the app's ":game" process with --settings_schema: it writes the file and ends at once. Until
+  // then, or if that fails, the package's schema from the PC build.
+  const fs::path config = exe.parent_path() / (UserDataName(exe) + ".toml");
+  fs::path schema = exe.parent_path() / "settings_schema.android.json";
+  if (!fs::is_regular_file(schema, ec)) {
+    std::string error;
+    if (android::StartGame(key, exe.parent_path(), workdir / "rom", SkylandersDir() / GameFolderName(exe), config,
+                           {"--settings_schema=" + PathUtf8(schema)}, error)) {
+      for (int i = 0; i < 300 && !fs::is_regular_file(schema, ec); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));  // written whole (it is small)
+    }
+    if (!fs::is_regular_file(schema, ec)) schema = exe.parent_path() / "settings_schema.json";
+  }
 #else
   const fs::path schema = dir / (key + "_settings.json");
   fs::remove(schema, ec);
@@ -270,6 +285,9 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   auto json = Parser(text).Parse();
   std::shared_ptr<GameSettings> out = json ? FromJson(*json) : nullptr;
   if (!out) return nullptr;
+#ifdef __ANDROID__
+  out->config_file = config;  // the PC build's schema names its own file
+#endif
   // A button of the launcher's own at the end of the graphics page: the game's shader cache emptied
   // (the owner's wish, 2026-10-24, after a colleague saw a tinted picture following a graphics
   // change). LauncherUi deletes it; the game builds it again on its next start.

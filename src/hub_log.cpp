@@ -1,5 +1,9 @@
 #include "hub_log.h"
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -91,6 +95,11 @@ namespace {
 void Write(const char* level, const std::string& line) {
   static std::mutex mutex;  // the disc import and the update check write from their own threads
   std::lock_guard lock(mutex);
+#ifdef __ANDROID__
+  // Core of Light for Android: also into logcat (tag CoreOfLight), where adb reads it.
+  __android_log_print(std::string_view(level) == "error" ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, "CoreOfLight", "%s",
+                      RedactUserData(line).c_str());
+#endif
   const fs::path file = HubLogFile();
   if (file.empty()) return;
   std::error_code ec;

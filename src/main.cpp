@@ -25,6 +25,7 @@
 #endif
 
 #include <algorithm>
+#include <cfloat>
 #include <cstdio>
 #include <cstdlib>
 #ifdef _WIN32
@@ -1157,7 +1158,20 @@ int main(int argc, char* argv[]) {
   while (running) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
+#ifdef __ANDROID__
+      // A tap comes as a button press without a move to it first (SDL's touch mouse): the position goes to ImGui
+      // before the press, so the launcher's own hit tests (MousePos) see where it was.
+      if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        ImGui::GetIO().AddMousePosEvent(event.button.x, event.button.y);
+      }
+#endif
       ImGui_ImplSDL3_ProcessEvent(&event);
+#ifdef __ANDROID__
+      // A finger lifted leaves no pointer behind: else the row under the last tap kept the selection (hover).
+      if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.which == SDL_TOUCH_MOUSEID) {
+        ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+      }
+#endif
       if (event.type == SDL_EVENT_QUIT) running = false;
       if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) {
         running = false;

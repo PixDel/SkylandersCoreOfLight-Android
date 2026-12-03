@@ -16,7 +16,8 @@ import java.util.ArrayList;
  *
  * Intent extras: "game" (ssa, giants, swapforce, trapteam), "libs" (the folder with libmain.so and the libraries next
  * to it), "rom" (the disc's files), "userdata" (Documents/Skylanders/<game>: saves and settings; its parent holds the
- * figures every game shares), "config" (the game's settings file), "args" (more arguments, separated by spaces).
+ * figures every game shares), "config" (the game's settings file), "argv" (the launcher's arguments) and
+ * "args" (more arguments by hand, separated by spaces).
  */
 public class SSAActivity extends SDLActivity {
     private static final String TAG = "CoreOfLightGame";
@@ -173,6 +174,9 @@ public class SSAActivity extends SDLActivity {
         File drivers = new File(getFilesDir(), "drivers");
         File[] custom = drivers.listFiles((d, n) -> n.endsWith(".so"));
         if (custom != null && custom.length > 0) args.add("--vulkan_driver_custom=" + custom[0].getAbsolutePath());
+        // The launcher's arguments, each whole ("argv": a profile's name holds spaces), then more by hand ("args").
+        String[] argv = getIntent() != null ? getIntent().getStringArrayExtra("argv") : null;
+        if (argv != null) java.util.Collections.addAll(args, argv);
         String extra = extra("args");
         if (extra != null && !extra.trim().isEmpty()) {
             for (String a : extra.trim().split("[ \\t]+")) args.add(a);

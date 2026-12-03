@@ -29,6 +29,11 @@ public final class Bridge {
         return context().getFilesDir().getAbsolutePath();
     }
 
+    /** The device's language as a tag ("de-DE"). */
+    public static String language() {
+        return java.util.Locale.getDefault().toLanguageTag();
+    }
+
     public static String cacheDir() {
         return context().getCacheDir().getAbsolutePath();
     }
@@ -82,7 +87,8 @@ public final class Bridge {
         i.putExtra("rom", rom);
         i.putExtra("userdata", userData);
         i.putExtra("config", config);
-        if (args != null && args.length > 0) i.putExtra("args", String.join(" ", args));
+        // As a list: an argument may hold spaces (the profile's name in --user_name).
+        if (args != null && args.length > 0) i.putExtra("argv", args);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             c.startActivity(i);
