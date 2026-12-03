@@ -12,6 +12,14 @@
 #include <unordered_map>
 #include <vector>
 
+// A game's release package for this platform: <Repo>-<version><suffix> (Linux: a tarball; Android: a ZIP with the
+// game's libraries, Core of Light for Android, PixDel).
+#if defined(__ANDROID__)
+#define COL_GAME_PACKAGE_SUFFIX "-android-arm64.zip"
+#else
+#define COL_GAME_PACKAGE_SUFFIX "-linux-" COREOFLIGHT_LINUX_ARCH ".tar.gz"
+#endif
+
 namespace coreoflight {
 
 struct Game {
@@ -154,6 +162,16 @@ bool StartGameInstall(size_t game, const std::filesystem::path& setup, bool germ
 std::string InstalledVersion(const Game& game, const std::filesystem::path& exe);
 std::string SetupVersion(const Game& game, const std::filesystem::path& setup);
 bool VersionLess(const std::string& a, const std::string& b);
+#ifdef __ANDROID__
+// Core of Light for Android: a game's code (its package's libraries) lives in the app's own storage, where Android
+// lets it be loaded: <files>/installed/<key>, with an empty file named as its exe that marks it installed. Its disc
+// (rom) is in the games folder the player chose (InstallFolder), its saves and figures in Documents/Skylanders.
+std::filesystem::path AndroidPackageDir(const Game& game);
+#endif
+// Removes an installed game: its code and its disc copy (rom), nothing else. Its saves, settings in Documents and
+// every figure stay, so a game installed again (or another one) goes on with the same Skylanders (Core of Light for
+// Android, the owner's wish). False with `error` when something couldn't be removed.
+bool RemoveGame(size_t game, const Found& found, std::string& error);
 // Why the last install of `game` stopped, from its setup log ("ROM: ..." lines and the like);
 // empty if the log says nothing.
 std::string GameInstallError(size_t game);

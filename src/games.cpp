@@ -27,6 +27,10 @@
 #include "hub_log.h"  // WineVersion
 #include "platform.h"
 #include "profiles.h"
+#ifdef __ANDROID__
+#include "android/android_jni.h"
+#include "zip_extract.h"
+#endif
 #include "updates.h"  // Offline
 
 namespace coreoflight {
@@ -49,7 +53,7 @@ constexpr char kRuntimeLibrary[] = "librexruntime.so";
 
 // Each repository pins its disc's default.xex in docs/game/default.xex.sha256 and its code in
 // docs/game/default.xex.code: another pressing with the same code (another language set) runs too.
-const std::vector<Game> kGames = {
+const std::vector<Game> kAllGames = {
     {"ssa", "Spyro's Adventure", "Spyro's Adventure", 2011, 0x415608AB, "ssarecompiled" COL_EXE_EXT, "SSARecomp",
      "Spyro's Adventure Recompiled",
      "e195f5130c1e23fb4654baf7c383ef97d02c89aeb7d4389705ae31235646ef7b,"
@@ -92,6 +96,12 @@ const std::vector<Game> kGames = {
      "82480000:91c6d66ea09dff54b1650fb9b446081dcb180095e9d29b60a0432ea284e8ea7f", 601, 20480,
      "{3D80E212-E302-4422-9B7B-6AFAF712400E}"},
 };
+#ifdef __ANDROID__
+// Core of Light for Android: SuperChargers and Imaginators have no Android port (yet), so they are left out.
+const std::vector<Game> kGames(kAllGames.begin(), kAllGames.begin() + 4);
+#else
+const std::vector<Game>& kGames = kAllGames;
+#endif
 
 std::string Trim(std::string s) {
   const auto first = s.find_first_not_of(" \t\r\n\"");
@@ -102,6 +112,9 @@ std::string Trim(std::string s) {
 fs::path DefaultGamesRoot() {
 #ifdef _WIN32
   return LocalAppDataDir() / "Programs";
+#elif defined(__ANDROID__)
+  // Shared storage, where the player can see and copy a disc (the code itself can't live there: AndroidPackageDir).
+  return android::SharedStorage() / "CoreOfLight" / "Games";
 #else
   return LocalAppDataDir() / "CoreOfLight" / "Games";
 #endif
@@ -262,6 +275,14 @@ fs::path FindExe(const Game& game, const fs::path& launcher_dir,
                  const std::unordered_map<std::string, std::string>& ini, const fs::path& games_folder,
                  bool& copied) {
   copied = false;
+#ifdef __ANDROID__
+  // Only the app's own package folder: Android loads a game's libraries from nowhere else.
+  (void)launcher_dir;
+  (void)ini;
+  (void)games_folder;
+  const fs::path exe = AndroidPackageDir(game) / game.exe;
+  return IsFile(exe) && IsFile(AndroidPackageDir(game) / "libmain.so") ? exe : fs::path();
+#endif
   if (auto it = ini.find(game.key); it != ini.end() && !it->second.empty()) {
     fs::path p = PathFromUtf8(it->second);
     if (fs::is_directory(p)) p /= game.exe;
@@ -319,7 +340,16 @@ void FindGames(std::vector<Found>& found, const fs::path& launcher_dir) {
   for (size_t i = 0; i < kGames.size(); ++i) {
     found[i].exe = FindExe(kGames[i], launcher_dir, ini, games_folder, found[i].copied);
     if (found[i].exe.empty()) continue;
+#ifdef __ANDROID__
+    // The disc in the games folder the player chose (shared storage or a microSD card), or "<key>_rom = <folder>".
+    found[i].workdir = InstallFolder(kGames[i]);
+    found[i].rom = found[i].workdir / "rom";
+    if (auto it = ini.find(std::string(kGames[i].key) + "_rom"); it != ini.end() && !it->second.empty()) {
+      found[i].rom = PathFromUtf8(it->second);
+    }
+#else
     FindRom(found[i].exe, found[i].workdir, found[i].rom);
+#endif
     // ssarecompiled.exe reads ssarecomp.toml next to it.
     found[i].settings = ReadIni(found[i].exe.parent_path() / (UserDataName(found[i].exe) + ".toml"));
   }
@@ -355,6 +385,28 @@ bool StartGame(const Found& game, std::string& error, void** process) {
   while (keep > 0 && keep < name.size() && (static_cast<unsigned char>(name[keep]) & 0xC0) == 0x80) --keep;
   name.resize(keep);  // whole UTF-8 characters only
   if (!name.empty()) args.push_back("--user_name=" + name);
+#ifdef __ANDROID__
+  // In the app's ":game" process (de.pixdel.ssarecomp.SSAActivity): its libraries from its package folder, its
+  // disc, its data in Documents/Skylanders/<game> (the figures next to it, the same for every game) and its settings
+  // file next to its code, as the launcher's game settings edit it.
+  std::string key;
+  for (const Game& g : kGames) {
+    if (game.exe.filename() == g.exe) key = g.key;
+  }
+  fs::path user_data = SkylandersDir() / GameFolderName(game.exe);
+  std::vector<std::string> rest;
+  for (const std::string& a : args) {
+    if (a.starts_with("--user_data_root=")) {
+      user_data = PathFromUtf8(a.substr(17));
+    } else {
+      rest.push_back(a);
+    }
+  }
+  const fs::path config = game.exe.parent_path() / (UserDataName(game.exe) + ".toml");
+  if (!android::StartGame(key, game.exe.parent_path(), game.rom, user_data, config, rest, error)) return false;
+  *process = AndroidGameHandle();
+  return true;
+#endif
   void* spawned = SpawnProcess(game.exe, args, game.workdir);
   if (!spawned) {
     error = LastSystemError();
@@ -416,7 +468,7 @@ std::string SetupVersion(const Game& game, const fs::path& setup) {
   const std::string prefix = std::string(game.repo) + "Setup-";
   if (stem.starts_with(prefix)) return stem.substr(prefix.size());
 
-  constexpr std::string_view kTarSuffix = "-linux-" COREOFLIGHT_LINUX_ARCH ".tar.gz";
+  constexpr std::string_view kTarSuffix = COL_GAME_PACKAGE_SUFFIX;
   const std::string filename = PathUtf8(setup.filename());
   const std::string tar_prefix = std::string(game.repo) + "-";
   if (filename.ends_with(kTarSuffix) && filename.starts_with(tar_prefix) &&
@@ -514,7 +566,7 @@ fs::path FindSetup(const Game& game, const fs::path& launcher_dir) {
 #ifdef _WIN32
       if (!name.starts_with(prefix) || entry.path().extension() != ".exe") continue;
 #else
-      if (!name.starts_with(prefix) || !name.ends_with("-linux-" COREOFLIGHT_LINUX_ARCH ".tar.gz")) continue;
+      if (!name.starts_with(prefix) || !name.ends_with(COL_GAME_PACKAGE_SUFFIX)) continue;
 #endif
       const std::string version = SetupVersion(game, entry.path());
       const auto t = entry.last_write_time(ec);
@@ -532,6 +584,14 @@ fs::path FindSetup(const Game& game, const fs::path& launcher_dir) {
     return best;
   };
   if (fs::path p = newest(launcher_dir / "games"); !p.empty()) return p;
+#ifdef __ANDROID__
+  // A package the player put into Download (or Download/CoreOfLight) by hand, and the launcher's own downloads.
+  for (const fs::path& d : {android::SharedStorage() / "Download" / "CoreOfLight", android::SharedStorage() / "Download",
+                            DownloadsDir()}) {
+    if (fs::path p = newest(d); !p.empty()) return p;
+  }
+  return {};
+#endif
   // A developer's layout: the repositories side by side.
   for (fs::path dir = launcher_dir; !dir.empty(); dir = dir.parent_path()) {
 #ifdef _WIN32
@@ -567,7 +627,52 @@ bool StartGameInstall(size_t game, const fs::path& setup, bool german, void** pr
   // Automatic (hybrid, the games' default). Only a new setup writes these: the setup never
   // overwrites a settings file.
   const bool light = g_handheld_active || DetectGpu().weak;
-#ifdef _WIN32
+#ifdef __ANDROID__
+  (void)german;
+  (void)light;
+  (void)dir;
+  // The package's files into a fresh folder next to the game's, then swapped in: a failed or broken package leaves
+  // the installed game as it was. The game's settings file (next to its code) is kept.
+  const Game g = kGames[game];
+  const std::string version = SetupVersion(g, setup);
+  *process = AndroidTaskHandle([g, setup, log, version, update] {
+    auto fail = [&](const std::string& why) {
+      std::ofstream(log, std::ios::app) << "ROM: " << why << "\n";
+      return 1;
+    };
+    const fs::path target = AndroidPackageDir(g);
+    const fs::path stage = WithPathSuffix(target, ".new"), old = WithPathSuffix(target, ".old");
+    std::error_code ec;
+    fs::remove_all(stage, ec);
+    fs::remove_all(old, ec);
+    std::string error;
+    if (!ExtractZip(setup, stage, nullptr, error)) {
+      fs::remove_all(stage, ec);
+      return fail("the package couldn't be unpacked: " + error);
+    }
+    if (!IsFile(stage / "libmain.so")) {
+      fs::remove_all(stage, ec);
+      return fail("the package has no libmain.so (not an Android package of this game?)");
+    }
+    std::ofstream(stage / g.exe) << version << "\n";
+    std::ofstream(stage / ".coreoflight-version") << version << "\n";
+    const fs::path toml = target / (UserDataName(fs::path(g.exe)) + ".toml");
+    if (IsFile(toml)) fs::copy_file(toml, stage / toml.filename(), fs::copy_options::overwrite_existing, ec);
+    if (fs::exists(target, ec)) fs::rename(target, old, ec);
+    if (ec) return fail("the installed game couldn't be replaced: " + ec.message());
+    fs::rename(stage, target, ec);
+    if (ec) {
+      std::error_code back;
+      fs::rename(old, target, back);
+      return fail("the new version couldn't be put in place: " + ec.message());
+    }
+    fs::remove_all(old, ec);
+    fs::create_directories(InstallFolder(g), ec);
+    HubLog(std::string("install: ") + g.key + " " + version + (update ? " (update)" : "") + " from " + PathUtf8(setup));
+    return 0;
+  });
+  return true;
+#elif defined(_WIN32)
   const int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
   // No desktop shortcut per game: the launcher is where they start (the setup's own wizard still
   // offers one when run by hand).
@@ -626,6 +731,37 @@ bool StartGameInstall(size_t game, const fs::path& setup, bool german, void** pr
   if (!spawned) return false;
   *process = spawned;
   return true;
+#endif
+}
+
+#ifdef __ANDROID__
+fs::path AndroidPackageDir(const Game& game) { return android::FilesDir() / "installed" / game.key; }
+#endif
+
+bool RemoveGame(size_t game, const Found& found, std::string& error) {
+#ifdef __ANDROID__
+  if (game >= kGames.size()) return false;
+  std::error_code ec;
+  fs::remove_all(AndroidPackageDir(kGames[game]), ec);
+  if (ec) {
+    error = ec.message();
+    return false;
+  }
+  // The disc copy only: the rom folder itself, never the folder around it (it may be the player's own).
+  if (!found.rom.empty() && IsFile(found.rom / "default.xex")) {
+    fs::remove_all(found.rom, ec);
+    if (ec) {
+      error = ec.message();
+      return false;
+    }
+  }
+  HubLog(std::string("removed: ") + kGames[game].key + " (saves and figures kept)");
+  return true;
+#else
+  (void)game;
+  (void)found;
+  error = "only Core of Light for Android removes games itself";
+  return false;
 #endif
 }
 

@@ -32,6 +32,8 @@ struct Release {
 inline bool AssetFitsThisPlatform(const std::string& asset) {
 #ifdef _WIN32
   return asset.ends_with(".exe") || asset.ends_with(".zip");
+#elif defined(__ANDROID__)
+  return asset.ends_with("-android-arm64.zip");
 #else
   return asset.ends_with("-linux-" COREOFLIGHT_LINUX_ARCH ".tar.gz");
 #endif

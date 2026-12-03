@@ -26,6 +26,7 @@ class SettingsScreen {
   void Open(const std::string& title, SettingsLoader* loader, std::filesystem::path background = {},
             int page = 0);
   bool is_open() const { return open_; }
+  void Close() { open_ = false; }
   // Draws the screen into the whole window; closes itself on B / Escape.
   void Draw(float width, float height);
   // Settings saved since the last call (cvar -> value), for the card's summary.

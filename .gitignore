@@ -15,3 +15,11 @@
 # Python caches (they keep the source file's full path)
 __pycache__/
 *.py[cod]
+
+# Core of Light for Android: build outputs and what tools/android/build.ps1 copies in
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/src/main/jniLibs/
+/android/app/src/main/assets/fonts/

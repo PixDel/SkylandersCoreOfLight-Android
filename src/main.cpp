@@ -8,7 +8,14 @@
 #include <tlhelp32.h>
 #else
 #include <SDL3/SDL.h>
+#ifdef __ANDROID__
+// Core of Light for Android: main() is SDLActivity's SDL_main in libmain.so, drawing with OpenGL ES 3.
+#include <SDL3/SDL_main.h>
+#include <SDL3/SDL_opengles2.h>
+#include "android/android_jni.h"
+#else
 #include <SDL3/SDL_opengl.h>
+#endif
 #include <fcntl.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -1012,6 +1019,9 @@ ImFont* LoadLinuxFont(ImGuiIO& io, const char* own_file, bool bold) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+#ifdef __ANDROID__
+  coreoflight::android::Init();  // the app's folders as HOME, XDG_* and TMPDIR, before anything reads them
+#endif
   std::set_terminate(LogTerminate);
   coreoflight::SetLaunchArgs(argc, argv);
 
@@ -1047,6 +1057,15 @@ int main(int argc, char* argv[]) {
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);
+#ifdef __ANDROID__
+    // OpenGL ES 3.0, full screen (imgui_impl_opengl3 built with IMGUI_IMPL_OPENGL_ES3).
+    (void)core32;
+    out_glsl = "#version 300 es";
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    fullscreen = true;
+#else
     if (core32) {
       out_glsl = "#version 150";
       SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
@@ -1058,6 +1077,7 @@ int main(int argc, char* argv[]) {
       SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
       SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     }
+#endif
     const float scale = std::max(1.0f, SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay()));
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (fullscreen) flags |= SDL_WINDOW_FULLSCREEN;

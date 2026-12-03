@@ -15,7 +15,11 @@
 #else
 #include <cerrno>
 #include <cstring>
+#ifdef __ANDROID__
+#include "sha_256.h"  // Core of Light for Android: zarchive's SHA-256 (no OpenSSL)
+#else
 #include <openssl/evp.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -260,6 +264,13 @@ std::string Sha256Hex(const void* data, size_t size) {
     BCryptDestroyHash(hash);
   }
   BCryptCloseAlgorithmProvider(alg, 0);
+#elif defined(__ANDROID__)
+  calc_sha_256(digest, data, size);
+  {
+    char hex[65];
+    for (int i = 0; i < 32; ++i) std::snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+    out.assign(hex, 64);
+  }
 #else
   unsigned int digest_len = 0;
   if (EVP_Digest(data, size, digest, &digest_len, EVP_sha256(), nullptr) == 1 && digest_len == 32) {

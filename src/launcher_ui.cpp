@@ -2352,6 +2352,8 @@ std::filesystem::path AssetPath(const std::string& name) { return std::filesyste
 // The release assets' platform in the update messages (PR #134): "Windows", or "Linux amd64" / "Linux arm64".
 #ifdef _WIN32
 #define COL_ASSET_PLATFORM "Windows"
+#elif defined(__ANDROID__)
+#define COL_ASSET_PLATFORM "Android arm64"
 #else
 #define COL_ASSET_PLATFORM "Linux " COREOFLIGHT_LINUX_ARCH
 #endif
@@ -2359,7 +2361,7 @@ std::filesystem::path AssetPath(const std::string& name) { return std::filesyste
 // Versioned local filename for downloaded release archives when the upstream asset omits version.
 std::filesystem::path LocalAssetPath(const Release& r) {
 #ifndef _WIN32
-  constexpr std::string_view kTarExt = "-linux-" COREOFLIGHT_LINUX_ARCH ".tar.gz";
+  constexpr std::string_view kTarExt = COL_GAME_PACKAGE_SUFFIX;
   if (!r.version.empty() && r.asset == r.repo + std::string(kTarExt)) {
     const std::string name =
         (r.repo == "SkylandersCoreOfLight" ? std::string("CoreOfLight-") : r.repo + "-") + r.version + std::string(kTarExt);
@@ -2409,6 +2411,10 @@ void LauncherUi::StartUpdateCheck(bool manual, const std::string& why) {
   std::vector<Wanted> repos = {portable_ ? Wanted{"SkylandersCoreOfLight", kPortablePrefix, kPortableExtension}
                                          : Wanted{"SkylandersCoreOfLight", "CoreOfLightSetup", ".exe"}};
   for (const Game& game : AllGames()) repos.push_back({game.repo, std::string(game.repo) + "Setup", ".exe"});
+#elif defined(__ANDROID__)
+  // The app updates itself as an APK (not from here); the games' Android packages.
+  std::vector<Wanted> repos;
+  for (const Game& game : AllGames()) repos.push_back({game.repo, std::string(game.repo), COL_GAME_PACKAGE_SUFFIX});
 #else
   std::vector<Wanted> repos = {{"SkylandersCoreOfLight", kPortablePrefix, kPortableExtension}};
   for (const Game& game : AllGames()) {
@@ -3556,6 +3562,32 @@ bool LauncherUi::DrawScreens(float width, float height) {
         ask_reimport_ = what + ": " + names;
       }
     }
+#ifdef __ANDROID__
+    // "Spiel entfernen" (Core of Light for Android): A twice within 5 s, then the game's code and disc go, its saves
+    // and the figures stay (games.h RemoveGame).
+    static double remove_armed_until = 0;
+    static size_t remove_armed_game = 0;
+    if (game_action == "remove_game" && settings_game_ < found_.size()) {
+      const double now = ImGui::GetTime();
+      if (now > remove_armed_until || remove_armed_game != settings_game_) {
+        remove_armed_until = now + 5.0;
+        remove_armed_game = settings_game_;
+        settings_.ShowMessage(german_ ? "Noch einmal A: das Spiel wird entfernt (Spielst\xC3\xA4nde und Figuren bleiben)"
+                                      : "A again: the game is removed (saves and figures stay)");
+      } else {
+        remove_armed_until = 0;
+        std::string why;
+        if (RemoveGame(settings_game_, found_[settings_game_], why)) {
+          settings_.Close();
+          Refresh();
+          error_ = german_ ? "Entfernt. Spielst\xC3\xA4nde und Figuren sind noch da." : "Removed. Saves and figures are still there.";
+        } else {
+          error_ = (german_ ? "Nicht entfernt: " : "Not removed: ") + why;
+        }
+        error_until_ = now + 6.0;
+      }
+    }
+#endif
     if (game_action == "reset_shader_cache" && settings_game_ < found_.size()) {
       const std::filesystem::path exe = found_[settings_game_].exe;
       std::error_code ec;

@@ -79,6 +79,13 @@ bool IsProcessRunning(void* handle, uint32_t wait_ms = 0, int64_t* exit_code = n
 void TerminateAndCloseProcess(void*& handle);
 void CloseProcessHandle(void*& handle);
 uint64_t ProcessHandleId(void* handle);
+#ifdef __ANDROID__
+// Core of Light for Android has no child processes of its own: a game runs in the app's ":game" process (started
+// through android_jni.h StartGame) and an install in a thread. These handles work with the functions above:
+// running while `work` runs (its result is the exit code) or while the game's process is there.
+void* AndroidTaskHandle(std::function<int()> work);
+void* AndroidGameHandle();
+#endif
 void SetLaunchArgs(int argc, char* const* argv);
 std::vector<std::string> LaunchArgs();
 std::string LastSystemError();

@@ -242,6 +242,13 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   const fs::path dir = TempDir() / "CoreOfLight";
   std::error_code ec;
   fs::create_directories(dir, ec);
+#ifdef __ANDROID__
+  // Core of Light for Android can't run a game on the side: its package brings the schema (written by the game's
+  // PC build with --settings_schema when the package is made).
+  (void)workdir;
+  (void)key;
+  const fs::path schema = exe.parent_path() / "settings_schema.json";
+#else
   const fs::path schema = dir / (key + "_settings.json");
   fs::remove(schema, ec);
   // A build from before --settings_schema would start the whole game instead: only an exe that
@@ -256,6 +263,7 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   } else {
     CloseProcessHandle(process);
   }
+#endif
   std::ifstream in(schema, std::ios::binary);
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   if (text.empty()) return nullptr;
@@ -294,6 +302,21 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   check.type = "action";
   check.options = {{"", "Check", "Pr\xC3\xBC" "fen"}};
   if (!out->pages.empty()) out->pages.front().settings.push_back(std::move(check));
+#ifdef __ANDROID__
+  // Core of Light for Android: the game removed again, its saves and the figures kept (games.h RemoveGame).
+  GameSetting remove;
+  remove.cvar = "remove_game";
+  remove.en = "Remove game";
+  remove.de = "Spiel entfernen";
+  remove.help_en = "Removes this game from the device: its code and its disc copy. Its saves and all your "
+                   "Skylanders stay, so the next game (or this one installed again) goes on with them.";
+  remove.help_de = "Entfernt das Spiel vom Ger\xC3\xA4t: seinen Code und die Kopie der Disc. Spielst\xC3\xA4nde und "
+                   "alle Skylander bleiben, das n\xC3\xA4" "chste Spiel (oder dieses neu installiert) macht mit ihnen "
+                   "weiter.";
+  remove.type = "action";
+  remove.options = {{"", "Remove (A twice)", "Entfernen (2x A)"}};
+  if (!out->pages.empty()) out->pages.front().settings.push_back(std::move(remove));
+#endif
   return out;
 }
 

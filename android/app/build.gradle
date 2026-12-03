@@ -1,0 +1,61 @@
+plugins {
+    id "com.android.application"
+}
+
+// Core of Light for Android. The native side (the launcher's libmain.so and libSDL3.so) comes from the CMake build
+// (tools/android/build.ps1 copies it to app/src/main/jniLibs/arm64-v8a, with the Turnip driver the games use);
+// SDL's Java side is the SDL release in thirdparty/SDL, the same the games are built with.
+def sdlJava = "../../thirdparty/SDL/android-project/app/src/main/java"
+
+// Release signing: a keystore outside the repository, named in a properties file
+// (default C:/dev/keys/coreoflight-release.properties: storeFile, storePassword, keyAlias, keyPassword), or
+// COREOFLIGHT_SIGNING=<path>. Without it the release APK stays unsigned.
+def signingFile = file(System.getenv("COREOFLIGHT_SIGNING") ?: "C:/dev/keys/coreoflight-release.properties")
+def signingProps = new Properties()
+if (signingFile.isFile()) signingFile.withInputStream { signingProps.load(it) }
+
+android {
+    namespace "de.pixdel.coreoflight"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "de.pixdel.coreoflight"
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName "0.1.0"
+        ndk { abiFilters "arm64-v8a" }
+    }
+
+    signingConfigs {
+        if (signingProps.storeFile) {
+            release {
+                storeFile file(signingProps.storeFile)
+                storePassword signingProps.storePassword
+                keyAlias signingProps.keyAlias
+                keyPassword signingProps.keyPassword
+            }
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += [sdlJava]
+        }
+    }
+
+    packaging {
+        jniLibs { useLegacyPackaging true }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+            jniDebuggable true
+        }
+        release {
+            minifyEnabled false
+            if (signingProps.storeFile) signingConfig signingConfigs.release
+        }
+    }
+}

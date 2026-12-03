@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="all_files_title">Zugriff auf den Skylanders-Ordner</string>
+    <string name="all_files_text">Core of Light legt Figuren und Spielstände aller Spiele in Documents/Skylanders ab, damit sie erhalten bleiben, wenn ein Spiel entfernt wird. Dafür fragt Android nach dem Zugriff auf alle Dateien.</string>
+    <string name="second_screen_title">Portal: Tippe auf einen Skylander, um ihn aufzustellen</string>
+    <string name="second_screen_waiting">Portal: Die Skylander erscheinen, sobald das Spiel gestartet ist</string>
+    <string name="second_screen_heading">PORTAL</string>
+    <string name="second_screen_combine">Kombinieren</string>
+    <string name="second_screen_combine_top">Oberteil wählen</string>
+    <string name="second_screen_combine_bottom">Oberteil %1$s: Unterteil wählen</string>
+    <string name="second_screen_traps">Fallen</string>
+</resources>

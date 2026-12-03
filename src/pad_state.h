@@ -12,7 +12,9 @@
 #pragma comment(lib, "setupapi.lib")
 #else
 #include <SDL3/SDL.h>
+#ifndef __ANDROID__  // Android: no libusb (FindUsbPortal below finds none)
 #include <libusb.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -488,6 +490,10 @@ inline uint64_t g_buzz_until[kMaxPads] = {};
 
 // Passively enumerates USB device descriptors via libusb without opening or claiming interfaces.
 inline UsbPortalKind FindUsbPortal() {
+#ifdef __ANDROID__
+  // Core of Light for Android: a USB portal would need Android's USB host API and the user's consent; not yet.
+  return UsbPortalKind::kNone;
+#else
   libusb_context* ctx = nullptr;
   if (libusb_init(&ctx) != 0) return UsbPortalKind::kNone;
   libusb_device** list = nullptr;
@@ -508,6 +514,7 @@ inline UsbPortalKind FindUsbPortal() {
   if (list) libusb_free_device_list(list, 1);
   libusb_exit(ctx);
   return result;
+#endif
 }
 
 inline std::atomic<bool> g_pad_watch_stop{false};

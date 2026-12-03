@@ -9,10 +9,16 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #else
+#ifdef __ANDROID__
+// Core of Light for Android: no libarchive or OpenSSL (cmake/android.cmake); SHA-256 from zarchive's sha_256.c.
+#include "sha_256.h"
+#include "android/android_jni.h"
+#else
 #include <archive.h>
 #include <archive_entry.h>
-#include <fcntl.h>
 #include <openssl/evp.h>
+#endif
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
@@ -24,7 +30,9 @@
 #include <array>
 #include <cctype>
 #include <cerrno>
+#include <atomic>
 #include <chrono>
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -70,6 +78,13 @@ struct PosixProcess {
   pid_t pid = -1;
   bool exited = false;
   int exit_code = -1;
+#ifdef __ANDROID__
+  // AndroidTaskHandle: the thread's result (-1000 while it runs); AndroidGameHandle: when it was started.
+  std::shared_ptr<std::atomic<int>> task;
+  bool game = false;
+  bool game_seen = false;
+  uint64_t started_ms = 0;
+#endif
 };
 
 std::mutex g_orphan_mutex;
@@ -184,6 +199,10 @@ fs::path SelfExePath() {
     }
     buf.resize(buf.size() * 2);
   }
+#elif defined(__ANDROID__)
+  // Core of Light for Android: the process is Android's app_process; the launcher's own folder (its settings, fonts,
+  // log) is the app's files/ folder, as if the launcher were a program in it.
+  return android::FilesDir() / "coreoflight";
 #else
   std::error_code ec;
   return fs::read_symlink("/proc/self/exe", ec);
@@ -622,6 +641,18 @@ std::string Sha256FileHex(const fs::path& path) {
   if (ok) ok = BCryptFinishHash(hash, digest.data(), ULONG(digest.size()), 0) == 0;
   if (hash) BCryptDestroyHash(hash);
   if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+#elif defined(__ANDROID__)
+  std::array<uint8_t, 32> digest{};
+  Sha_256 sha;
+  sha_256_init(&sha, digest.data());
+  std::vector<char> buffer(size_t(1) << 20);
+  while (in) {
+    in.read(buffer.data(), std::streamsize(buffer.size()));
+    const auto got = size_t(in.gcount());
+    if (got > 0) sha_256_write(&sha, buffer.data(), got);
+  }
+  sha_256_close(&sha);
+  const bool ok = true;
 #else
   EVP_MD_CTX* ctx = EVP_MD_CTX_new();
   if (!ctx) return {};
@@ -671,11 +702,11 @@ bool BinaryContainsString(const fs::path& file, std::string_view needle) {
 bool ExtractArchive(const fs::path& archive_path, const fs::path& root,
                     const std::function<fs::path(const std::string& rel_path)>& map_dest,
                     std::string& error) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__ANDROID__)
   (void)archive_path;
   (void)root;
   (void)map_dest;
-  error = "ExtractArchive helper is only implemented on POSIX";
+  error = "ExtractArchive helper is only implemented on POSIX with libarchive (Android unpacks ZIPs: zip_extract.h)";
   return false;
 #else
   // Everything written stays below `root`: the member's name is relative with no empty, "." or
@@ -1061,6 +1092,32 @@ bool IsProcessRunning(void* handle, uint32_t wait_ms, int64_t* exit_code) {
     if (exit_code) *exit_code = proc->exit_code;
     return false;
   }
+#ifdef __ANDROID__
+  if (proc->task || proc->game) {
+    const auto until = wait_ms == 0xFFFFFFFFu ? std::chrono::steady_clock::time_point::max()
+                                              : std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+    for (;;) {
+      bool running;
+      if (proc->task) {
+        running = proc->task->load() == -1000;
+        if (!running) proc->exit_code = proc->task->load();
+      } else {
+        // The ":game" process takes a moment to appear; until then (up to 10 s) the game counts as starting.
+        const bool there = android::GameRunning();
+        proc->game_seen = proc->game_seen || there;
+        running = there || (!proc->game_seen && MonotonicMs() - proc->started_ms < 10000);
+        if (!running) proc->exit_code = 0;
+      }
+      if (!running) {
+        proc->exited = true;
+        if (exit_code) *exit_code = proc->exit_code;
+        return false;
+      }
+      if (wait_ms == 0 || std::chrono::steady_clock::now() >= until) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+  }
+#endif
   const auto deadline = wait_ms == 0xFFFFFFFFu
                             ? std::chrono::steady_clock::time_point::max()
                             : std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
@@ -1100,6 +1157,10 @@ void TerminateAndCloseProcess(void*& handle) {
   handle = nullptr;
 #else
   auto* proc = static_cast<PosixProcess*>(handle);
+#ifdef __ANDROID__
+  // A thread can't be stopped from outside (an install finishes or fails by itself); a game ends from its own menu.
+  if (proc->task) proc->task.reset();
+#endif
   if (!proc->exited && proc->pid > 0) {
     kill(proc->pid, SIGTERM);
     if (IsProcessRunning(handle, 200)) {
@@ -1144,6 +1205,30 @@ uint64_t ProcessHandleId(void* handle) {
   return uint64_t(static_cast<PosixProcess*>(handle)->pid);
 #endif
 }
+
+#ifdef __ANDROID__
+void* AndroidTaskHandle(std::function<int()> work) {
+  auto* proc = new PosixProcess();
+  proc->task = std::make_shared<std::atomic<int>>(-1000);
+  std::thread([result = proc->task, work = std::move(work)] {
+    int code = 1;
+    try {
+      code = work();
+    } catch (...) {
+      code = 1;
+    }
+    result->store(code == -1000 ? 1 : code);
+  }).detach();
+  return proc;
+}
+
+void* AndroidGameHandle() {
+  auto* proc = new PosixProcess();
+  proc->game = true;
+  proc->started_ms = MonotonicMs();
+  return proc;
+}
+#endif
 
 namespace {
 #ifndef _WIN32

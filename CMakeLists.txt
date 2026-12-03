@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
-if(WIN32)
+# WIN32 is the host's before project() reads the toolchain file: an Android build (ANDROID_ABI given) has no RC.
+if(WIN32 AND NOT DEFINED ANDROID_ABI)
   project(coreoflight LANGUAGES CXX RC)
 else()
   project(coreoflight LANGUAGES CXX)
@@ -16,13 +17,16 @@ set(COREOFLIGHT_VERSION "0.6.0-beta.3")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  message(FATAL_ERROR "Unsupported platform: expected Windows or Linux.")
+if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+  message(FATAL_ERROR "Unsupported platform: expected Windows, Linux or Android.")
 endif()
 
 # The Linux packages are named after the machine's architecture, and so are the release assets the
 # launcher looks for. Set here once so the app and the packaging scripts agree.
-if(NOT WIN32)
+if(ANDROID)
+  # Core of Light for Android (cmake/android.cmake): the launcher as the app's libmain.so.
+  set(COREOFLIGHT_LINUX_ARCH "android-arm64")
+elseif(NOT WIN32)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     set(COREOFLIGHT_LINUX_ARCH "amd64")
   elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
@@ -50,7 +54,13 @@ endif()
 # Its skylanders_alchemy (the games' archive readers, here the LZMA decoder for Imaginators'
 # archives) takes stb_image's zlib decoder from thirdparty/stb.
 set(SKYLANDERS_STB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/stb)
-add_subdirectory(${PORTAL_DIR} skylanders-portal EXCLUDE_FROM_ALL)
+if(ANDROID)
+  # Android: the figure files and the Alchemy readers built from the portal's sources here, with its bundled AES and
+  # MD5 path instead of OpenSSL (cmake/android.cmake).
+  include(cmake/android.cmake)
+else()
+  add_subdirectory(${PORTAL_DIR} skylanders-portal EXCLUDE_FROM_ALL)
+endif()
 
 # Cemu's .wua archives for the Wii U figures (#166, wua_unpack.h): Exzap's ZArchive (MIT-0) on zstd (BSD), pinned
 # submodules built here from their sources: the launcher gets the reader and zstd's decoder; the writer, zstd's encoder
@@ -128,7 +138,9 @@ set(COREOFLIGHT_SOURCES
   ${IMGUI_DIR}/imgui_widgets.cpp
 )
 
-if(WIN32)
+if(ANDROID)
+  coreoflight_android_target()
+elseif(WIN32)
   add_executable(coreoflight WIN32
     ${COREOFLIGHT_SOURCES}
     src/coreoflight.rc
@@ -154,6 +166,8 @@ if(WIN32)
   target_compile_definitions(coreoflight PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
                                                  IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
   target_link_libraries(coreoflight PRIVATE skylanders_portal_figures skylanders_alchemy d3d11 dxgi d3dcompiler bcrypt shell32 ole32 windowscodecs winmm winhttp)
+elseif(ANDROID)
+  coreoflight_android_link()
 else()
   find_package(OpenGL REQUIRED)
   find_package(SDL3 REQUIRED CONFIG)

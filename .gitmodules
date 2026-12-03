@@ -11,3 +11,6 @@
 [submodule "thirdparty/zarchive"]
 	path = thirdparty/zarchive
 	url = https://github.com/Exzap/ZArchive.git
+[submodule "thirdparty/SDL"]
+	path = thirdparty/SDL
+	url = https://github.com/libsdl-org/SDL.git

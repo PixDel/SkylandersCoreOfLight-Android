@@ -8,6 +8,8 @@
 #include <bcrypt.h>
 #include <shlobj.h>
 #include <winhttp.h>
+#elif defined(__ANDROID__)
+#include "android/android_jni.h"  // Core of Light for Android: HTTPS through Java (no CURL)
 #else
 #include <curl/curl.h>
 #include <mutex>
@@ -25,7 +27,15 @@ namespace {
 
 namespace fs = std::filesystem;
 
+#ifdef __ANDROID__
+// Core of Light for Android: the games' Android ports are PixDel's (<repo>-Android, e.g. GiantsRecomp-Android), the
+// launcher's own releases are this fork's (SkylandersCoreOfLight-Android).
+constexpr const char* kOwner = "PixDel";
+std::string RepoName(const std::string& repo) { return repo + "-Android"; }
+#else
 constexpr const char* kOwner = "tsapZ";
+std::string RepoName(const std::string& repo) { return repo; }
+#endif
 
 // --- A small JSON reader, for the GitHub API's answers -------------------------------------------
 
@@ -306,6 +316,13 @@ bool HttpGet(const std::string& url, const std::vector<std::string>& headers,
   if (session) WinHttpCloseHandle(session);
   return ok;
 }
+#elif defined(__ANDROID__)
+bool HttpGet(const std::string& url, const std::vector<std::string>& headers,
+             const std::function<bool(const char*, size_t)>& sink, uint64_t* total) {
+  // Only HTTPS, as the other platforms (android/app's Http.java refuses a redirect to HTTP).
+  if (!url.starts_with("https://")) return false;
+  return android::HttpGet(url, headers, sink, total);
+}
 #else
 bool HttpGet(const std::string& url, const std::vector<std::string>& headers,
              const std::function<bool(const char*, size_t)>& sink, uint64_t* total) {
@@ -385,7 +402,8 @@ std::optional<Release> FetchLatestRelease(const std::string& repo, const std::st
   if (answered) *answered = false;
   // /releases rather than /releases/latest: that one leaves out pre-releases, and ours are betas.
   std::string body;
-  const std::string url = "https://api.github.com/repos/" + std::string(kOwner) + "/" + repo + "/releases?per_page=10";
+  const std::string url =
+      "https://api.github.com/repos/" + std::string(kOwner) + "/" + RepoName(repo) + "/releases?per_page=10";
   if (!HttpGet(url, {"Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28"},
                [&](const char* data, size_t n) {
                  body.append(data, n);
@@ -412,6 +430,9 @@ std::optional<Release> FetchLatestRelease(const std::string& repo, const std::st
       const Json& a = assets->items[i];
       const std::string asset_name = a.String("name");
       const bool match = asset_name == wanted ||
+#ifdef __ANDROID__
+                         (extension.ends_with(".zip") && asset_name == wanted_plain) ||
+#endif
                          (extension.ends_with(".tar.gz") && asset_name == wanted_plain);
       if (!match) continue;
       Release release{repo, version, asset_name, a.String("browser_download_url"), 0, {}};
@@ -429,7 +450,7 @@ std::optional<Release> FetchLatestRelease(const std::string& repo, const std::st
 }
 
 std::string ReleasePageUrl(const Release& release) {
-  return "https://github.com/" + std::string(kOwner) + "/" + release.repo + "/releases/tag/v" + release.version;
+  return "https://github.com/" + std::string(kOwner) + "/" + RepoName(release.repo) + "/releases/tag/v" + release.version;
 }
 
 std::vector<Release> LoadKnownReleases(uint64_t* checked) {
