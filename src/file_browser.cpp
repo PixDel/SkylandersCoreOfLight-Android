@@ -19,6 +19,9 @@
 #include "nxe_art.h"
 #include "platform.h"
 #include "portal/data_folder.h"
+#ifdef __ANDROID__
+#include "android/android_jni.h"
+#endif
 
 namespace coreoflight {
 namespace {
@@ -193,6 +196,13 @@ void FileBrowser::List(const fs::path& folder) {
       if (!seen.insert(PathUtf8(p)).second) return;
       entries_.push_back({Entry::Kind::kPlace, label, p});
     };
+#ifdef __ANDROID__
+    if (const fs::path sd = android::SdCard(); !sd.empty()) {
+      add_place((german_ ? "SD-Karte  " : "SD card  ") + PathUtf8(sd), sd);
+    }
+    add_place((german_ ? "Interner Speicher  " : "Internal storage  ") + PathUtf8(android::SharedStorage()),
+              android::SharedStorage());
+#endif
     const std::string home = EnvVarUtf8("HOME");
     if (!home.empty()) {
       add_place(german_ ? "Pers\xC3\xB6nlicher Ordner  " + home : "Home  " + home, PathFromUtf8(home));

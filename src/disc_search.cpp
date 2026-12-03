@@ -19,6 +19,9 @@
 #include "platform.h"
 #include "portal/data_folder.h"
 #include "xiso.h"
+#ifdef __ANDROID__
+#include "android/android_jni.h"
+#endif
 
 namespace coreoflight {
 namespace {
@@ -94,6 +97,10 @@ std::shared_ptr<DiscSearch> StartDiscSearch() {
     const UINT type = GetDriveTypeW(root.c_str());
     if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE) roots.emplace_back(fs::path(root), kDriveDepth);
   }
+#elif defined(__ANDROID__)
+  // The device's own storage and the microSD card (Android has no /media; /mnt holds only its system mounts).
+  if (const fs::path sd = android::SdCard(); !sd.empty()) roots.emplace_back(sd, kDriveDepth + 1);
+  roots.emplace_back(android::SharedStorage(), kDriveDepth + 1);
 #else
   if (const std::string home = EnvVarUtf8("HOME"); !home.empty()) {
     roots.emplace_back(PathFromUtf8(home), kPlaceDepth + 1);
