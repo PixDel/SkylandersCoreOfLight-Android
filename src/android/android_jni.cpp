@@ -218,6 +218,23 @@ bool GameRunning() {
   return !Clear(env) && running;
 }
 
+std::string AppVersion() { return StaticString("appVersion"); }
+
+std::string InstallApk(const fs::path& apk) {
+  JNIEnv* env = Env();
+  if (!env || !g_bridge) return "no Java bridge";
+  jmethodID id = env->GetStaticMethodID(g_bridge, "installApk", "(Ljava/lang/String;)Ljava/lang/String;");
+  if (!id) {
+    Clear(env);
+    return "no Bridge.installApk";
+  }
+  jstring path = env->NewStringUTF(apk.c_str());
+  jstring result = static_cast<jstring>(env->CallStaticObjectMethod(g_bridge, id, path));
+  env->DeleteLocalRef(path);
+  if (Clear(env)) return "Bridge.installApk failed";
+  return String(env, result);
+}
+
 void OpenUrl(const std::string& url) { SDL_OpenURL(url.c_str()); }
 
 }  // namespace coreoflight::android

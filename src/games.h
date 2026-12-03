@@ -16,6 +16,8 @@
 // game's libraries, Core of Light for Android, PixDel).
 #if defined(__ANDROID__)
 #define COL_GAME_PACKAGE_SUFFIX "-android-arm64.zip"
+// The app's own release asset: CoreOfLight-<version>-android-arm64.apk (SkylandersCoreOfLight-Android).
+inline constexpr const char* kAndroidApkSuffix = "-android-arm64.apk";
 #else
 #define COL_GAME_PACKAGE_SUFFIX "-linux-" COREOFLIGHT_LINUX_ARCH ".tar.gz"
 #endif
@@ -167,11 +169,17 @@ bool VersionLess(const std::string& a, const std::string& b);
 // lets it be loaded: <files>/installed/<key>, with an empty file named as its exe that marks it installed. Its disc
 // (rom) is in the games folder the player chose (InstallFolder), its saves and figures in Documents/Skylanders.
 std::filesystem::path AndroidPackageDir(const Game& game);
+// The disc copy Core of Light set up for a game (disc import), remembered so that it is found after the player
+// chose another games folder; empty when none. Only such a copy is ever deleted by RemoveGame.
+std::filesystem::path RememberedDiscCopy(const Game& game);
+void RememberDiscCopy(const Game& game, const std::filesystem::path& rom);
+// A removed game's settings file, put back when it is installed again.
+std::filesystem::path KeptSettingsFile(const Game& game);
 #endif
-// Removes an installed game: its code and its disc copy (rom), nothing else. Its saves, settings in Documents and
-// every figure stay, so a game installed again (or another one) goes on with the same Skylanders (Core of Light for
-// Android, the owner's wish). False with `error` when something couldn't be removed.
-bool RemoveGame(size_t game, const Found& found, std::string& error);
+// Removes an installed game: its code and the disc copy Core of Light made (rom), nothing else. Its saves, its
+// settings and every figure stay, so a game installed again (or another one) goes on with the same Skylanders (Core
+// of Light for Android, the owner's wish). Refused while a game runs. False with `error` when nothing was removed.
+bool RemoveGame(size_t game, const Found& found, std::string& error, bool german = false);
 // Why the last install of `game` stopped, from its setup log ("ROM: ..." lines and the like);
 // empty if the log says nothing.
 std::string GameInstallError(size_t game);

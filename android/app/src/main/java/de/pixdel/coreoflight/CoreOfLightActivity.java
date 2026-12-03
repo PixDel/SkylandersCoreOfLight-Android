@@ -34,6 +34,33 @@ public class CoreOfLightActivity extends SDLActivity {
         if (!Bridge.allFilesAccess()) askForStorage();
     }
 
+    // The game said it ends (its menu's "quit" starts this activity with this extra): it is not brought back.
+    static final String EXTRA_GAME_ENDED = "game_ended";
+    private long gameEndedAt;
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        if (intent != null && intent.getBooleanExtra(EXTRA_GAME_ENDED, false)) {
+            gameEndedAt = android.os.SystemClock.elapsedRealtime();
+        }
+    }
+
+    /**
+     * Back to the launcher (its icon, the recent apps) while a game runs: the game instead. The launcher draws nothing
+     * while a game runs (as on a desktop, where it is hidden), and it must not start a second one.
+     */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_GAME_ENDED, false) && gameEndedAt == 0) {
+            gameEndedAt = android.os.SystemClock.elapsedRealtime();
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        boolean ending = gameEndedAt != 0 && now - gameEndedAt < 5000;
+        if (!ending && !Bridge.settingsRunRecently() && Bridge.gameRunning()) Bridge.showGame();
+    }
+
     @Override
     protected String[] getLibraries() {
         return new String[] {"c++_shared", "SDL3", "main"};

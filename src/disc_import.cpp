@@ -468,6 +468,14 @@ void DiscImport::Start(const fs::path& iso, const std::vector<Found>& found, boo
       }
     }
     WriteDiscFileList(rom, list);
+#ifdef __ANDROID__
+    // Core of Light's own copy (in the games folder, not a "<key>_rom" folder of the player's): found again after
+    // another games folder is chosen, and deleted with the game (RemoveGame).
+    {
+      std::error_code same_ec;
+      if (fs::equivalent(rom, InstallFolder(games[game]) / "rom", same_ec)) RememberDiscCopy(games[game], rom);
+    }
+#endif
     say(name + (german ? ": Disc eingerichtet, bereit zum Spielen." : ": disc set up, ready to play."), Phase::kDone);
   }).detach();
 }

@@ -1,8 +1,9 @@
 > [!IMPORTANT]
 > **This is Core of Light for Android, a fork of [tsapZ/SkylandersCoreOfLight](https://github.com/tsapZ/SkylandersCoreOfLight).**
 > Core of Light is tsapZ's work: the launcher, its design and nearly all of its code are his, under the MIT license
-> (his copyright notice in [LICENSE](LICENSE) is kept). Please report problems of the launcher itself there, and
-> problems of the Android version here. Below this box is his README as it was when the fork was made.
+> (his copyright notice in [LICENSE](LICENSE) is kept, and the APK ships it in `assets/licenses/`). Please report
+> problems of the launcher itself there, and problems of the Android version here. Below this box is his README as it
+> was when the fork was made.
 >
 > **What this fork changes or adds compared to tsapZ's Core of Light:**
 >
@@ -10,17 +11,22 @@
 > |---|---|---|
 > | Platform | Windows and Linux (SDL3, OpenGL) | **Android arm64** as well (SDL3, OpenGL ES 3, one APK: `android/`, `cmake/android.cmake`, `src/android/`) |
 > | Games | all six | Spyro's Adventure, Giants, Swap Force and Trap Team (the four with an Android port); SuperChargers and Imaginators are left out on Android |
-> | Where games come from | their setups / tarballs from tsapZ's repositories | ZIP packages of the Android ports (`<Repo>-<version>-android-arm64.zip`) from PixDel's `<Repo>-Android` repositories, or put by hand into `Download/CoreOfLight` (`tools/android/game_package.py` makes them) |
-> | Running a game | a process of its own | the app's `:game` process (`de.pixdel.ssarecomp.SSAActivity`, one Java side for all four games), its libraries loaded from the app's storage |
-> | Install folder | chosen in the launcher | the same; the disc (rom) goes there, e.g. on a microSD card, the code into the app's own storage (Android loads it from nowhere else) |
-> | Removing a game | (not in the launcher) | **"Remove game"** in a game's settings: code and disc copy go, **saves and every Skylander stay** in `Documents/Skylanders`, so the next game (or the same one installed again) goes on with the same figures |
-> | Updates | GitHub releases of tsapZ's repositories | the same mechanism, pointed at PixDel's Android repositories (`src/updates.cpp`); the app itself updates as an APK |
-> | Game settings | asked from the game (`--settings_schema`) | read from the package (`settings_schema.json`, written by the game's PC build) |
+> | Where games come from | setups / tarballs from tsapZ's repositories | ZIP packages of the Android ports (`<Repo>-<version>-android-arm64.zip`) from PixDel's `<Repo>-Android` releases, or put by hand into `Download/CoreOfLight` or `Download` (the newest one wins; `tools/android/game_package.py` makes them) |
+> | Running a game | a process of its own | the app's `:game` process (`de.pixdel.ssarecomp.SSAActivity` with its second-screen portal, touch overlay and restart activity, one Java side for all four games), its libraries loaded from the app's storage; one game at a time, and opening the launcher while a game runs brings the game back |
+> | Games folder | chosen in the launcher | the same; the disc (rom) goes there, e.g. on a microSD card (default `<device storage>/CoreOfLight/Games`), the code into the app's own storage (Android loads it from nowhere else). A disc set up before stays found after another folder is chosen (`files/disc_copies.ini`) |
+> | Folder browser, disc search | drives, Home, Downloads | also the microSD card and the device's storage; "Find my discs" searches both |
+> | Removing a game | (not in the launcher) | **"Remove game"** in a game's settings: its code and Core of Light's own disc copy go, **saves, settings, play time and every Skylander stay** in `Documents/Skylanders`, so the next game (or the same one installed again) goes on with the same figures. A disc folder of the player's own is never deleted; refused while a game runs |
+> | Updates | GitHub releases of tsapZ's repositories, the launcher updates itself | the same mechanism, pointed at PixDel's Android repositories (`src/updates.cpp`): the games' packages, and the app itself (`CoreOfLight-<version>-android-arm64.apk`, installed through Android's package installer after the player's yes; it must be signed with the same key). No update is installed under a running game |
+> | Game settings | asked from the game (`--settings_schema`) | the same, the game's Android build run once in the `:game` process; the package's `settings_schema.json` (from the PC build) is the fallback |
+> | Input, logging | mouse, keyboard, pads; a log file | taps and touch as well; the log also goes to logcat (tag `CoreOfLight`) |
 > | Network | libcurl | Java's HttpURLConnection, HTTPS only (`android/.../Http.java`) |
 > | Hashes, archives, USB portal | OpenSSL, libarchive, libusb | zarchive's SHA-256, a small MD5, ZIPs only; no USB portal yet |
 >
-> The changes to tsapZ's own sources are kept inside `#ifdef __ANDROID__` blocks; the few shared bits (the package
-> name suffix, `RemoveGame`, `SettingsScreen::Close`) behave on Windows and Linux exactly as before. Build: `tools/android/build.ps1` (NDK, Android SDK, JDK 17).
+> The changes to tsapZ's own sources are kept inside `#ifdef __ANDROID__` blocks where they can be. Shared with
+> Windows and Linux, but without changing how those behave: the game list as `kAllGames` (Android takes the first
+> four), the package name suffix, `RemoveGame`, `SettingsScreen::Close`, the Android parts of `CMakeLists.txt` and the
+> `thirdparty/SDL` submodule (SDL 3.4.20, which the Android build compiles). Build: `tools/android/build.ps1`
+> (NDK, Android SDK, JDK 17; `-Package` writes the release APK into `dist/`).
 
 <div align="center">
 

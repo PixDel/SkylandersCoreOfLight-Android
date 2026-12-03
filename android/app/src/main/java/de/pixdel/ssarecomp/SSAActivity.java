@@ -193,6 +193,7 @@ public class SSAActivity extends SDLActivity {
             android.content.Intent launcher = new android.content.Intent();
             launcher.setClassName(getPackageName(), "de.pixdel.coreoflight.CoreOfLightActivity");
             launcher.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            launcher.putExtra("game_ended", true);  // CoreOfLightActivity: not brought back while this process ends
             try {
                 startActivity(launcher);
             } catch (Throwable ignored) {

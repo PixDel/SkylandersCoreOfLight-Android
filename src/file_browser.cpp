@@ -132,6 +132,11 @@ void FileBrowser::Open(const fs::path& folder) {
   chosen_.clear();
   message_.clear();
   StopSearch();
+#ifdef __ANDROID__
+  // Without "All files access" the discs and folders on the device and the card can't be read: Android's page for it
+  // again (the player may have said no at the first start).
+  if (!android::AllFilesAccess()) android::AskAllFilesAccess();
+#endif
   searching_view_ = false;
   fs::path start = folder;
   if (start.empty()) start = last_folder_;

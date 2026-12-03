@@ -30,6 +30,9 @@
 #include "key_names.h"
 #include "problem_report.h"
 #include "profiles.h"
+#ifdef __ANDROID__
+#include "android/android_jni.h"
+#endif
 #include "saves.h"
 #include "textures.h"
 #include "whats_new.h"
@@ -499,7 +502,12 @@ void LauncherUi::UpdateInstall() {
   if (!install_process_) return;
   int64_t code = 3;
   if (IsProcessRunning(install_process_, 0, &code)) {
+#ifdef __ANDROID__
+    // A package unpacked by a thread of this process: it can't be stopped, and a second one must not start.
+    return;
+#else
     if (ImGui::GetTime() - install_since_ < 300.0) return;
+#endif
     TerminateAndCloseProcess(install_process_);
     code = 3;
   } else {
@@ -1130,7 +1138,11 @@ void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool
         state_col = Rgba(240, 170, 60);
         break;
       case DiscState::kMissing:
+#ifdef _WIN32
         state = german_ ? "Disc fehlt (rom\\default.xex)" : "Disc missing (rom\\default.xex)";
+#else
+        state = german_ ? "Disc fehlt (rom/default.xex)" : "Disc missing (rom/default.xex)";
+#endif
         state_col = Rgba(240, 90, 90);
         break;
       default:
@@ -2412,8 +2424,9 @@ void LauncherUi::StartUpdateCheck(bool manual, const std::string& why) {
                                          : Wanted{"SkylandersCoreOfLight", "CoreOfLightSetup", ".exe"}};
   for (const Game& game : AllGames()) repos.push_back({game.repo, std::string(game.repo) + "Setup", ".exe"});
 #elif defined(__ANDROID__)
-  // The app updates itself as an APK (not from here); the games' Android packages.
-  std::vector<Wanted> repos;
+  // The app's own APK (releases of SkylandersCoreOfLight-Android: CoreOfLight-<version>-android-arm64.apk), then the
+  // games' Android packages.
+  std::vector<Wanted> repos = {{"SkylandersCoreOfLight", "CoreOfLight", kAndroidApkSuffix}};
   for (const Game& game : AllGames()) repos.push_back({game.repo, std::string(game.repo), COL_GAME_PACKAGE_SUFFIX});
 #else
   std::vector<Wanted> repos = {{"SkylandersCoreOfLight", kPortablePrefix, kPortableExtension}};
@@ -2658,15 +2671,27 @@ void LauncherUi::ApplyReleases() {
 #ifdef _WIN32
   if (!portable_ && !std::filesystem::exists(launcher_dir_ / "unins000.exe", ec)) return;
   const std::string extension = portable_ ? kPortableExtension : ".exe";
+#elif defined(__ANDROID__)
+  // The app's own version (its versionName), not the launcher code's COREOFLIGHT_VERSION: the fork has its own.
+  (void)ec;
+  const std::string installed = android::AppVersion();
+  for (const Release& r : releases_) {
+    if (r.repo == "SkylandersCoreOfLight" && r.asset.ends_with(kAndroidApkSuffix) && !installed.empty() &&
+        VersionLess(installed, r.version)) {
+      hub_update_ = r;
+    }
+  }
 #else
   if (std::filesystem::exists(launcher_dir_ / "CMakeCache.txt", ec)) return;
   const std::string extension = kPortableExtension;
 #endif
+#ifndef __ANDROID__
   for (const Release& r : releases_) {
     if (r.repo == "SkylandersCoreOfLight" && r.asset.ends_with(extension) && VersionLess(COREOFLIGHT_VERSION, r.version)) {
       hub_update_ = r;
     }
   }
+#endif
 }
 
 bool LauncherUi::Downloading() const { return work_ && work_->download.load() == 1; }
@@ -2799,9 +2824,23 @@ void LauncherUi::ApplyGamesFolder(const std::filesystem::path& chosen) {
   if (!install_process_ && !Downloading()) Refresh();
   size_t found = 0;
   for (const Found& f : found_) {
+#ifdef __ANDROID__
+    // The code lives in the app's own storage: what is in this folder is the discs.
+    std::error_code disc_ec;
+    if (!f.exe.empty() && f.rom.native().starts_with(dir.native()) &&
+        std::filesystem::is_regular_file(f.rom / "default.xex", disc_ec)) {
+      ++found;
+    }
+#else
     if (!f.exe.empty() && f.exe.native().starts_with(dir.native())) ++found;
+#endif
   }
   char line[160];
+#ifdef __ANDROID__
+  if (found == 0) {
+    std::snprintf(line, sizeof(line), "%s", german_ ? "Neue Discs werden hier eingerichtet" : "New discs are set up here");
+  } else
+#endif
   if (found == 0) {
     std::snprintf(line, sizeof(line), "%s", german_ ? "Kein Spiel in diesem Ordner gefunden" : "No game found in this folder");
   } else if (found == 1) {
@@ -3144,16 +3183,27 @@ bool LauncherUi::DrawHubUpdate(float width, float height) {
     std::snprintf(line, sizeof(line), german_ ? "Installiert: %s   \xC2\xB7   Neu: %s" : "Installed: %s   \xC2\xB7   New: %s",
                   COREOFLIGHT_VERSION, release.version.c_str());
   } else {
+#ifdef __ANDROID__
+    const std::string installed_version = android::AppVersion();
+#else
+    const std::string installed_version = COREOFLIGHT_VERSION;
+#endif
     std::snprintf(line, sizeof(line), german_ ? "Installiert: %s   \xC2\xB7   Download: %.1f MB" : "Installed: %s   \xC2\xB7   Download: %.1f MB",
-                  COREOFLIGHT_VERSION, double(release.size) / (1024.0 * 1024.0));
+                  installed_version.c_str(), double(release.size) / (1024.0 * 1024.0));
   }
   Text(dl, regular_, 21 * u, {(width - TextWidth(regular_, 21 * u, line)) * 0.5f, a.y + 84 * u}, kWhite, line);
 #ifdef _WIN32
   const bool archive_update = portable_;
+#elif defined(__ANDROID__)
+  const bool archive_update = false;  // an APK: Android's package installer puts it in place
 #else
   const bool archive_update = true;
 #endif
   const char* keeps =
+#ifdef __ANDROID__
+      german_ ? "Core of Light l\xC3\xA4" "dt sie, dann fragt Android nach der Installation. Spiele, Spielst\xC3\xA4nde und Figuren bleiben."
+              : "The launcher downloads it, then Android asks to install it. Games, saves and figures stay.";
+#else
       appimage_
           ? (german_ ? "Diese AppImage aktualisiert sich nicht selbst: lade die neue Datei von der Release-Seite."
                      : "This AppImage doesn't update itself: download the new file from the release page.")
@@ -3162,6 +3212,7 @@ bool LauncherUi::DrawHubUpdate(float width, float height) {
                      : "The launcher downloads it, swaps its files and starts again. Games and saves stay.")
           : (german_ ? "Core of Light l\xC3\xA4" "dt sie, installiert sie und startet neu. Spiele und Spielst\xC3\xA4nde bleiben."
                      : "The launcher downloads it, installs it and starts again. Games and saves stay.");
+#endif
   Text(dl, regular_, 18 * u, {(width - TextWidth(regular_, 18 * u, keeps)) * 0.5f, a.y + 118 * u}, kDim, keeps);
   const bool downloading = Downloading() && work_->hub;
   const int state = work_->download.load();
@@ -3186,6 +3237,24 @@ bool LauncherUi::DrawHubUpdate(float width, float height) {
       hub_update_put_off_ = true;
     } else if (state == 2) {
       work_->download = 0;
+#ifdef __ANDROID__
+      // Android's package installer asks the player and replaces the app (it ends this process).
+      const std::string why = android::InstallApk(work_->file);
+      if (why.empty()) {
+        HubLog("update: " + release.version + " handed to the package installer");
+        hub_update_put_off_ = true;
+      } else if (why == "allow") {
+        error_ = german_ ? "Erlaube Core of Light das Installieren von Apps, dann noch einmal A"
+                         : "Allow Core of Light to install apps, then press A again";
+        error_until_ = ImGui::GetTime() + 10.0;
+      } else {
+        HubWarn("update: the package installer didn't take it: " + why);
+        error_ = german_ ? "Das Update lie\xC3\x9F sich nicht installieren" : "Could not install the update";
+        error_until_ = ImGui::GetTime() + 8.0;
+        hub_update_put_off_ = true;
+      }
+      return true;
+#endif
       // Into the folder this launcher runs from: under Wine the setup took its default folder in the
       // prefix and started the new launcher there, while Steam's shortcut pointed at the old one (a
       // colleague's Bazzite, noted in #19).
@@ -3308,6 +3377,18 @@ bool LauncherUi::DrawScreens(float width, float height) {
     if (job.kind == SetupScreen::Job::Kind::kInstall && !install_process_ && job.game < setups_.size()) {
       BeginInstall(job.game, false);
     } else if (job.kind == SetupScreen::Job::Kind::kImport && !import_.running()) {
+#ifdef __ANDROID__
+      // The setup may have changed the games folder since the games were looked for: a disc not set up yet goes into
+      // the one chosen now (a "<key>_rom" folder of the player's stays where it is).
+      for (size_t i = 0; i < found_.size() && i < AllGames().size(); ++i) {
+        std::error_code disc_ec;
+        if (!found_[i].exe.empty() && found_[i].rom == found_[i].workdir / "rom" &&
+            !std::filesystem::is_regular_file(found_[i].rom / "default.xex", disc_ec)) {
+          found_[i].workdir = InstallFolder(AllGames()[i]);
+          found_[i].rom = found_[i].workdir / "rom";
+        }
+      }
+#endif
       import_.Start(job.disc, found_, german_);
     } else if (job.kind == SetupScreen::Job::Kind::kCancel) {
       import_.Cancel();
@@ -3577,10 +3658,14 @@ bool LauncherUi::DrawScreens(float width, float height) {
       } else {
         remove_armed_until = 0;
         std::string why;
-        if (RemoveGame(settings_game_, found_[settings_game_], why)) {
+        if (install_process_ || import_.running()) {
+          error_ = german_ ? "Nicht entfernt: erst die Installation bzw. das Einlesen abwarten"
+                           : "Not removed: wait for the install or the disc import to end";
+        } else if (RemoveGame(settings_game_, found_[settings_game_], why, german_)) {
           settings_.Close();
           Refresh();
-          error_ = german_ ? "Entfernt. Spielst\xC3\xA4nde und Figuren sind noch da." : "Removed. Saves and figures are still there.";
+          error_ = german_ ? "Entfernt. Spielst\xC3\xA4nde, Einstellungen und Figuren sind noch da."
+                           : "Removed. Saves, settings and figures are still there.";
         } else {
           error_ = (german_ ? "Nicht entfernt: " : "Not removed: ") + why;
         }

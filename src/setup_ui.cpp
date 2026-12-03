@@ -18,6 +18,9 @@
 #include "imgui.h"
 #include "nxe_art.h"
 #include "platform.h"
+#ifdef __ANDROID__
+#include "android/android_jni.h"
+#endif
 
 namespace coreoflight {
 namespace {
@@ -160,6 +163,9 @@ void SetupScreen::FindGameFolders() {
     }
     folders_.push_back(dir);
   }
+#elif defined(__ANDROID__)
+  // Besides the default (the device's own storage): the microSD card, where the discs' 8 GB each fit better.
+  if (const std::filesystem::path sd = android::SdCard(); !sd.empty()) folders_.push_back(sd / "CoreOfLight" / "Games");
 #else
   const std::string home = EnvVarUtf8("HOME");
   if (!home.empty()) {
@@ -316,7 +322,7 @@ void SetupScreen::DrawWelcome(float width, float height) {
   const float left = 48 * u, wrap = std::min(width - 2 * left, 900 * u);
 #ifdef __ANDROID__
   Text(dl, regular_, 24 * u, {left, 150 * u}, kWhite,
-       german_ ? "Hier spielst du Spyro's Adventure, Giants, Swap Force und Trap Team auf deinem Android-GerÃ¤t. "
+       german_ ? "Hier spielst du Spyro's Adventure, Giants, Swap Force und Trap Team auf deinem Android-Ger\xC3\xA4t. "
                  "Die Einrichtung dauert nur einen Moment: Core of Light sucht deine Discs (ISO-Dateien oder "
                  "entpackte Ordner), zeigt, wie viel Platz sie brauchen, und installiert die Spiele dazu."
                : "Here you play Spyro's Adventure, Giants, Swap Force and Trap Team on your Android device. Setting "
@@ -475,9 +481,14 @@ void SetupScreen::DrawDiscs(float width, float height, const Launcher& launcher)
   std::string drive;
   for (size_t i = 0; i < rows_.size(); ++i) {
     if (!rows_[i].chosen) continue;
+#ifdef __ANDROID__
+    // The discs go into the games folder (the code, about 100 MB, into the app's own storage).
+    const fs::path folder = GamesFolder();
+#else
     const fs::path folder = launcher.found && i < launcher.found->size() && !(*launcher.found)[i].exe.empty()
                                 ? (*launcher.found)[i].exe.parent_path()
                                 : GamesFolder();
+#endif
     free = FreeBytes(folder);
     drive = Utf8(folder.root_name());
     break;

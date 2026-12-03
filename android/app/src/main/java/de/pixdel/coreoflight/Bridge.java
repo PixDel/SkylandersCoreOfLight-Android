@@ -1,8 +1,12 @@
 package de.pixdel.coreoflight;
 
 import android.app.ActivityManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageInstaller;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -10,6 +14,9 @@ import android.provider.Settings;
 import android.util.Log;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.List;
 
 /**
@@ -80,6 +87,17 @@ public final class Bridge {
     public static String startGame(String key, String libs, String rom, String userData, String config, String[] args) {
         Context c = context();
         if (!new File(libs, "libmain.so").isFile()) return "the game's package is not installed (" + libs + ")";
+        // One game at a time: the game's activity is a single instance, a second start would land in the running one.
+        if (gameRunning()) {
+            showGame();
+            return "a game is already running";
+        }
+        // A run that only writes the game's settings list (it ends by itself): not brought back to the front.
+        if (args != null) {
+            for (String a : args) {
+                if (a != null && a.startsWith("--settings_schema")) settingsRunAt = android.os.SystemClock.elapsedRealtime();
+            }
+        }
         Intent i = new Intent();
         i.setClassName(c.getPackageName(), "de.pixdel.ssarecomp.SSAActivity");
         i.putExtra("game", key);
@@ -97,6 +115,124 @@ public final class Bridge {
             return t.toString();
         }
         Log.i(TAG, "started " + key + " from " + libs);
+        return "";
+    }
+
+    private static volatile long settingsRunAt;
+
+    /** A game was started only for its settings list in the last 40 s. */
+    static boolean settingsRunRecently() {
+        return settingsRunAt != 0 && android.os.SystemClock.elapsedRealtime() - settingsRunAt < 40000;
+    }
+
+    /**
+     * Brings the running game to the front; false when none runs. The game's activity is a single instance: starting it
+     * again only brings the running one forward (its task is not in the recent apps list, which shares the launcher's
+     * affinity, so ActivityManager.getAppTasks doesn't see it).
+     */
+    public static boolean showGame() {
+        if (!gameRunning()) return false;
+        Context c = context();
+        Intent i = new Intent();
+        i.setClassName(c.getPackageName(), "de.pixdel.ssarecomp.SSAActivity");
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        try {
+            c.startActivity(i);
+        } catch (Throwable t) {
+            Log.w(TAG, "showGame: " + t);
+            return false;
+        }
+        Log.i(TAG, "showGame: the running game to the front");
+        return true;
+    }
+
+    /** The app's versionName ("0.1.0"). */
+    public static String appVersion() {
+        Context c = context();
+        try {
+            return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static final String INSTALL_STATUS = "de.pixdel.coreoflight.INSTALL_STATUS";
+    private static boolean installReceiver;
+
+    /**
+     * Installs a downloaded APK of this app with Android's package installer (it asks the player first). "" when
+     * handed over, "allow" when installs from this app must be allowed first (that settings page opens), else why not.
+     */
+    public static String installApk(String path) {
+        Context c = context();
+        File apk = new File(path);
+        if (!apk.isFile()) return "no such file: " + path;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !c.getPackageManager().canRequestPackageInstalls()) {
+            Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                c.startActivity(i);
+            } catch (Throwable ignored) {
+            }
+            return "allow";
+        }
+        synchronized (Bridge.class) {
+            if (!installReceiver) {
+                // The installer's answer: when it needs the player's yes, its own screen comes up.
+                BroadcastReceiver receiver = new BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context context, Intent intent) {
+                        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+                        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                            if (confirm != null) {
+                                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                context.startActivity(confirm);
+                            }
+                        } else if (status != PackageInstaller.STATUS_SUCCESS) {
+                            Log.w(TAG, "update not installed: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+                        }
+                    }
+                };
+                IntentFilter filter = new IntentFilter(INSTALL_STATUS);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    c.getApplicationContext().registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+                } else {
+                    c.getApplicationContext().registerReceiver(receiver, filter);
+                }
+                installReceiver = true;
+            }
+        }
+        PackageInstaller installer = c.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(c.getPackageName());
+        int id = -1;
+        try {
+            id = installer.createSession(params);
+            try (PackageInstaller.Session session = installer.openSession(id)) {
+                try (InputStream in = new FileInputStream(apk);
+                     OutputStream out = session.openWrite("update.apk", 0, apk.length())) {
+                    byte[] buffer = new byte[1 << 16];
+                    for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+                    session.fsync(out);
+                }
+                Intent status = new Intent(INSTALL_STATUS).setPackage(c.getPackageName());
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+                PendingIntent pending = PendingIntent.getBroadcast(c, id, status, flags);
+                session.commit(pending.getIntentSender());
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "installApk: " + t);
+            if (id >= 0) {
+                try {
+                    installer.abandonSession(id);
+                } catch (Throwable ignored) {
+                }
+            }
+            return t.toString();
+        }
+        Log.i(TAG, "update handed to the package installer: " + path);
         return "";
     }
 

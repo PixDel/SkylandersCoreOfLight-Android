@@ -40,6 +40,13 @@ bool StartGame(const std::string& key, const std::filesystem::path& lib_dir, con
 // Whether a game started from here is still running (its process).
 bool GameRunning();
 
+// The app's own version (versionName, e.g. "0.1.0"): its updates are releases of SkylandersCoreOfLight-Android.
+std::string AppVersion();
+// Hands a downloaded APK of this app to Android's package installer, which asks the player and installs it (the app
+// is ended and can be started again). Empty when the installer took it; "allow" when Android first wants the player
+// to allow installs from this app (its settings page is opened); else why not.
+std::string InstallApk(const std::filesystem::path& apk);
+
 // Opens a URL in the browser.
 void OpenUrl(const std::string& url);
 

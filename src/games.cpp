@@ -346,6 +346,12 @@ void FindGames(std::vector<Found>& found, const fs::path& launcher_dir) {
     found[i].rom = found[i].workdir / "rom";
     if (auto it = ini.find(std::string(kGames[i].key) + "_rom"); it != ini.end() && !it->second.empty()) {
       found[i].rom = PathFromUtf8(it->second);
+    } else if (!IsFile(found[i].rom / "default.xex")) {
+      // The disc Core of Light set up in a games folder chosen before (the player picked another one since).
+      if (const fs::path kept = RememberedDiscCopy(kGames[i]); !kept.empty() && IsFile(kept / "default.xex")) {
+        found[i].rom = kept;
+        found[i].workdir = kept.parent_path();
+      }
     }
 #else
     FindRom(found[i].exe, found[i].workdir, found[i].rom);
@@ -583,15 +589,24 @@ fs::path FindSetup(const Game& game, const fs::path& launcher_dir) {
     }
     return best;
   };
-  if (fs::path p = newest(launcher_dir / "games"); !p.empty()) return p;
 #ifdef __ANDROID__
-  // A package the player put into Download (or Download/CoreOfLight) by hand, and the launcher's own downloads.
-  for (const fs::path& d : {android::SharedStorage() / "Download" / "CoreOfLight", android::SharedStorage() / "Download",
-                            DownloadsDir()}) {
-    if (fs::path p = newest(d); !p.empty()) return p;
+  // A package the player put into Download (or Download/CoreOfLight) by hand, and the launcher's own downloads: the
+  // newest of them all (an old one left in one folder must not hide a newer one in another).
+  fs::path best_of_all;
+  std::string best_of_all_version;
+  for (const fs::path& d : {launcher_dir / "games", android::SharedStorage() / "Download" / "CoreOfLight",
+                            android::SharedStorage() / "Download", DownloadsDir()}) {
+    const fs::path p = newest(d);
+    if (p.empty()) continue;
+    const std::string version = SetupVersion(game, p);
+    if (best_of_all.empty() || VersionLess(best_of_all_version, version)) {
+      best_of_all = p;
+      best_of_all_version = version;
+    }
   }
-  return {};
+  return best_of_all;
 #endif
+  if (fs::path p = newest(launcher_dir / "games"); !p.empty()) return p;
   // A developer's layout: the repositories side by side.
   for (fs::path dir = launcher_dir; !dir.empty(); dir = dir.parent_path()) {
 #ifdef _WIN32
@@ -640,6 +655,9 @@ bool StartGameInstall(size_t game, const fs::path& setup, bool german, void** pr
       std::ofstream(log, std::ios::app) << "ROM: " << why << "\n";
       return 1;
     };
+    // Never under a running game: its process (":game") loads the libraries from this folder. The launcher's own
+    // record of a running game is gone when Android ended the launcher's process meanwhile, so ask Android.
+    if (android::GameRunning()) return fail("a game is running: quit it first, then install again");
     const fs::path target = AndroidPackageDir(g);
     const fs::path stage = WithPathSuffix(target, ".new"), old = WithPathSuffix(target, ".old");
     std::error_code ec;
@@ -657,7 +675,12 @@ bool StartGameInstall(size_t game, const fs::path& setup, bool german, void** pr
     std::ofstream(stage / g.exe) << version << "\n";
     std::ofstream(stage / ".coreoflight-version") << version << "\n";
     const fs::path toml = target / (UserDataName(fs::path(g.exe)) + ".toml");
-    if (IsFile(toml)) fs::copy_file(toml, stage / toml.filename(), fs::copy_options::overwrite_existing, ec);
+    if (IsFile(toml)) {
+      fs::copy_file(toml, stage / toml.filename(), fs::copy_options::overwrite_existing, ec);
+    } else if (const fs::path kept = KeptSettingsFile(g); IsFile(kept)) {
+      // Installed again after "Remove game": the settings it had.
+      fs::copy_file(kept, stage / toml.filename(), fs::copy_options::overwrite_existing, ec);
+    }
     if (fs::exists(target, ec)) fs::rename(target, old, ec);
     if (ec) return fail("the installed game couldn't be replaced: " + ec.message());
     fs::rename(stage, target, ec);
@@ -736,33 +759,106 @@ bool StartGameInstall(size_t game, const fs::path& setup, bool german, void** pr
 
 #ifdef __ANDROID__
 fs::path AndroidPackageDir(const Game& game) { return android::FilesDir() / "installed" / game.key; }
+
+namespace {
+
+// Where Core of Light set up each game's disc ("<key> = <rom folder>"): found again after the player chose
+// another games folder, and the only discs "Remove game" deletes besides the one in the current games folder.
+fs::path DiscCopiesFile() { return android::FilesDir() / "disc_copies.ini"; }
+
+void WriteDiscCopies(const std::unordered_map<std::string, std::string>& copies) {
+  std::error_code ec;
+  const fs::path file = DiscCopiesFile(), temp = WithPathSuffix(file, ".tmp");
+  {
+    std::ofstream out(temp, std::ios::trunc);
+    out << "# Core of Light: the disc copies it set up (Remove game deletes these)\n";
+    for (const auto& [key, path] : copies) out << key << " = " << path << "\n";
+  }
+  fs::rename(temp, file, ec);
+}
+
+}  // namespace
+
+fs::path RememberedDiscCopy(const Game& game) {
+  const auto copies = ReadIni(DiscCopiesFile());
+  const auto it = copies.find(game.key);
+  return it == copies.end() || it->second.empty() ? fs::path() : PathFromUtf8(it->second);
+}
+
+void RememberDiscCopy(const Game& game, const fs::path& rom) {
+  auto copies = ReadIni(DiscCopiesFile());
+  copies[game.key] = PathUtf8(rom);
+  WriteDiscCopies(copies);
+}
+
+fs::path KeptSettingsFile(const Game& game) {
+  return android::FilesDir() / "kept_settings" / (UserDataName(fs::path(game.exe)) + ".toml");
+}
 #endif
 
-bool RemoveGame(size_t game, const Found& found, std::string& error) {
+bool RemoveGame(size_t game, const Found& found, std::string& error, bool german) {
 #ifdef __ANDROID__
   if (game >= kGames.size()) return false;
-  std::error_code ec;
-  fs::remove_all(AndroidPackageDir(kGames[game]), ec);
-  if (ec) {
-    error = ec.message();
+  const Game& g = kGames[game];
+  // Not under a running game (its process loads the code from the package folder and reads the disc).
+  if (android::GameRunning()) {
+    error = german ? "ein Spiel l\xC3\xA4uft noch, erst beenden" : "a game is still running, quit it first";
     return false;
   }
-  // The disc copy Core of Light made (rom in the game's folder in the games folder) only: never a folder elsewhere
-  // ("<key>_rom" may point at the player's own copy, which another app may use too).
-  const fs::path copy = InstallFolder(kGames[game]) / "rom";
-  std::error_code same_ec;
-  if (!found.rom.empty() && IsFile(found.rom / "default.xex") && fs::equivalent(found.rom, copy, same_ec)) {
-    fs::remove_all(found.rom, ec);
+  std::error_code ec;
+  // The disc copy Core of Light made only: the one in the game's folder in the games folder, or the one it set up
+  // in a games folder chosen before (disc_copies.ini). Never a folder elsewhere: "<key>_rom" may point at the
+  // player's own copy, which another app may use too.
+  const fs::path remembered = RememberedDiscCopy(g);
+  auto same = [](const fs::path& a, const fs::path& b) {
+    std::error_code e;
+    return !a.empty() && !b.empty() && fs::equivalent(a, b, e);
+  };
+  const bool own_copy = same(found.rom, InstallFolder(g) / "rom") || same(found.rom, remembered);
+  // First the disc out of the way (a rename, at once; its files are deleted in the background, 8 GB take a while
+  // on a microSD card): when that fails nothing is removed yet.
+  fs::path trash;
+  if (own_copy && fs::is_directory(found.rom, ec)) {
+    trash = WithPathSuffix(found.rom, ".removing");
+    fs::remove_all(trash, ec);
+    fs::rename(found.rom, trash, ec);
     if (ec) {
-      error = ec.message();
+      error = (german ? "die Disc-Kopie lie\xC3\x9F sich nicht l\xC3\xB6schen: " : "the disc copy couldn't be deleted: ") +
+              ec.message();
       return false;
     }
   }
-  HubLog(std::string("removed: ") + kGames[game].key + " (saves and figures kept)");
+  // The game's settings, for when it is installed again (StartGameInstall).
+  const fs::path package = AndroidPackageDir(g);
+  const fs::path toml = package / (UserDataName(fs::path(g.exe)) + ".toml");
+  if (IsFile(toml)) {
+    fs::create_directories(KeptSettingsFile(g).parent_path(), ec);
+    fs::copy_file(toml, KeptSettingsFile(g), fs::copy_options::overwrite_existing, ec);
+  }
+  for (const fs::path& dir : {package, WithPathSuffix(package, ".new"), WithPathSuffix(package, ".old")}) {
+    fs::remove_all(dir, ec);
+  }
+  if (fs::exists(package, ec)) {
+    error = german ? "der Code des Spiels lie\xC3\x9F sich nicht l\xC3\xB6schen" : "the game's code couldn't be deleted";
+    if (!trash.empty()) fs::rename(trash, found.rom, ec);  // as it was
+    return false;
+  }
+  if (!trash.empty()) {
+    auto copies = ReadIni(DiscCopiesFile());
+    copies.erase(g.key);
+    WriteDiscCopies(copies);
+    std::thread([trash] {
+      std::error_code e;
+      fs::remove_all(trash, e);
+      fs::remove(trash.parent_path(), e);  // the game's folder in the games folder, when nothing else is in it
+    }).detach();
+  }
+  HubLog(std::string("removed: ") + g.key + (trash.empty() ? "" : " and its disc copy") + " (saves and figures kept)");
   return true;
 #else
   (void)game;
   (void)found;
+  (void)german;
   error = "only Core of Light for Android removes games itself";
   return false;
 #endif

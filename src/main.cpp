@@ -1154,6 +1154,15 @@ int main(int argc, char* argv[]) {
   bool game_shown = false;
   uint64_t game_wait_since = 0;
   double last_mouse_use = 0.0;
+#ifdef __ANDROID__
+  // Android ended the launcher's process while a game ran, and the player opened the launcher again: it waits for
+  // that game (no second game, no update under it); CoreOfLightActivity.onResume shows the game instead of it.
+  if (coreoflight::android::GameRunning()) {
+    game = coreoflight::AndroidGameHandle();
+    game_shown = true;
+    coreoflight::HubLog("game: one is still running, waiting for it");
+  }
+#endif
 
   while (running) {
     SDL_Event event;
