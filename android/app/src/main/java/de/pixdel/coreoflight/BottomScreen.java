@@ -33,8 +33,8 @@ import java.util.Map;
  * The second screen (the Ayn Thor's lower one) while the launcher is in front: the selected game's soul gem videos,
  * muted, one after another (Bink 1 and 2, libbinkvideo.so). A tap on the right half shows the next video, on the left
  * half the one before. A game whose videos can't be played (Giants' early Bink 2, "KB2e") shows its Skylanders'
- * pictures instead, five seconds each. A tap with two fingers turns the videos' sound on (the video starts again
- * with it, and the launcher's title music pauses) or off again; a speaker at the top right shows which. While a game runs, its own SecondScreen (the
+ * pictures instead, five seconds each. A tap with two fingers turns the videos' sound on (where the video is, and
+ * the launcher's title music pauses) or off again; a speaker at the top right shows which. While a game runs, its own SecondScreen (the
  * portal) has the display.
  */
 final class BottomScreen {
@@ -177,11 +177,12 @@ final class BottomScreen {
         reportSound(sound && !file.getName().endsWith(".png"));
     }
 
-    /** Two fingers: the sound on (the video from its start, with it) or off. */
+    /** Two fingers: the sound on or off, where the video is. */
     private void toggleSound() {
         sound = !sound;
         if (view != null) view.invalidate();  // its speaker symbol
-        if (sound) play(); else reportSound(false);
+        // The player turns the sound on or off at its next frame, where the video is.
+        reportSound(sound && !videos.isEmpty() && !videos.get(current).getName().endsWith(".png"));
     }
 
     /** The launcher's title music pauses while a video plays with its sound. */
@@ -350,10 +351,13 @@ final class BottomScreen {
             try {
                 int[] audio = new int[2];
                 BinkVideo.audioInfo(handle, audio);
+                if (audio[0] > 0) BinkVideo.sound(handle, true);
                 short[] pcm = new short[Math.max(1, audio[0]) * audio[1]];  // a second
                 // Decoded sound the track had no room for yet (16-bit, interleaved).
                 short[] pending = new short[pcm.length * 2];
                 int pendingLength = 0;
+                long decoded = 0;     // samples (per channel) decoded so far: the end of `pending` in the video's time
+                long trackStart = 0;  // the video's time (ns) of the track's first sample
                 android.media.AudioTimestamp stamp = new android.media.AudioTimestamp();
                 long audioSeen = -1, audioSeenAt = 0;
                 int[] info = new int[3];
@@ -367,33 +371,48 @@ final class BottomScreen {
                 for (int i = 0; !stop; ++i) {
                     Bitmap target = frames[i & 1];
                     int got;
-                    // The sound: on from the start (toggleSound starts the video again), off at any frame.
-                    if (i == 0 && sound && audio[0] > 0) {
-                        BinkVideo.sound(handle, true);
-                        track = audioTrack(audio[0], audio[1]);
-                    } else if (track != null && !sound) {
-                        BinkVideo.sound(handle, false);
-                        track.pause();
-                        track.flush();
-                        track.release();
-                        track = null;
-                    }
                     synchronized (target) {
                         got = BinkVideo.next(handle, target);
                     }
-                    if (track != null) {
+                    // The sound is always decoded (cheaply), so that turning it on goes on from this frame: what
+                    // lies before the picture is dropped while it's off, the rest waits for the track.
+                    if (audio[0] > 0) {
                         for (int n; (n = BinkVideo.pcm(handle, pcm)) > 0; ) {
                             if (pendingLength + n > pending.length) {
                                 pending = java.util.Arrays.copyOf(pending, (pendingLength + n) * 2);
                             }
                             System.arraycopy(pcm, 0, pending, pendingLength, n);
                             pendingLength += n;
+                            decoded += n / audio[1];
                         }
-                        int written = pendingLength > 0
-                                ? track.write(pending, 0, pendingLength, android.media.AudioTrack.WRITE_NON_BLOCKING) : 0;
-                        if (written > 0) {
-                            System.arraycopy(pending, written, pending, 0, pendingLength - written);
-                            pendingLength -= written;
+                        if (track != null && !sound) {
+                            track.pause();
+                            track.flush();
+                            track.release();
+                            track = null;
+                        }
+                        if (track == null) {
+                            // Drop what lies before this frame's time.
+                            long pictureSample = i * frameNanos * audio[0] / 1000000000L;
+                            long pendingStart = decoded - pendingLength / audio[1];
+                            int drop = (int) Math.min(pendingLength, Math.max(0, pictureSample - pendingStart) * audio[1]);
+                            if (drop > 0) {
+                                System.arraycopy(pending, drop, pending, 0, pendingLength - drop);
+                                pendingLength -= drop;
+                            }
+                            if (sound) {
+                                track = audioTrack(audio[0], audio[1]);
+                                // The track's first sample is the video's time of the first one still waiting.
+                                trackStart = (decoded - pendingLength / audio[1]) * 1000000000L / audio[0];
+                            }
+                        }
+                        if (track != null && pendingLength > 0) {
+                            int written = track.write(pending, 0, pendingLength,
+                                    android.media.AudioTrack.WRITE_NON_BLOCKING);
+                            if (written > 0) {
+                                System.arraycopy(pending, written, pending, 0, pendingLength - written);
+                                pendingLength -= written;
+                            }
                         }
                     }
                     if (got <= 0) {
@@ -412,6 +431,7 @@ final class BottomScreen {
                         } else {
                             heard = (track.getPlaybackHeadPosition() & 0xFFFFFFFFL) * 1000000000L / audio[0];
                         }
+                        heard += trackStart;
                         if (heard / 1000000 != audioSeen) {
                             audioSeen = heard / 1000000;
                             audioSeenAt = now;
