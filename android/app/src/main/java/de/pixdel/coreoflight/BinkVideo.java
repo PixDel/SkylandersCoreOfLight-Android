@@ -20,4 +20,13 @@ final class BinkVideo {
     static native int next(long handle, Bitmap bitmap);
 
     static native void close(long handle);
+
+    /** The first audio track's rate (0 without one) and channels into out[0..1]. */
+    static native void audioInfo(long handle, int[] out);
+
+    /** Whether the sound is decoded from the next frame on. */
+    static native void sound(long handle, boolean on);
+
+    /** The sound decoded so far (16-bit, interleaved) into out: how many values were written. */
+    static native int pcm(long handle, short[] out);
 }

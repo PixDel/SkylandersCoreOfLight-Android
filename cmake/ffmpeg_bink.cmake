@@ -107,6 +107,18 @@ set(BINKVIDEO_AVCODEC
   ${FFMPEG_DIR}/libavcodec/hpeldsp.c
   ${FFMPEG_DIR}/libavcodec/aarch64/hpeldsp_init_aarch64.c
   ${FFMPEG_DIR}/libavcodec/aarch64/hpeldsp_neon.S
+  # The videos' sound (a two-finger tap on the screen): Bink audio, through cmake/ffmpeg/binkaudio.c.
+  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ffmpeg/binkaudio.c
+  ${FFMPEG_DIR}/libavcodec/dct.c
+  ${FFMPEG_DIR}/libavcodec/dct32_float.c
+  ${FFMPEG_DIR}/libavcodec/rdft.c
+  ${FFMPEG_DIR}/libavcodec/fft_float.c
+  ${FFMPEG_DIR}/libavcodec/fft_init_table.c
+  ${FFMPEG_DIR}/libavcodec/mdct_float.c
+  ${FFMPEG_DIR}/libavcodec/wma_freqs.c
+  ${FFMPEG_DIR}/libavcodec/aarch64/fft_init_aarch64.c
+  ${FFMPEG_DIR}/libavcodec/aarch64/fft_neon.S
+  ${FFMPEG_DIR}/libavcodec/aarch64/mdct_neon.S
   # Bink 2 (Giants, Swap Force, Trap Team): the unmerged ffmpeg-devel decoder, thirdparty/bink2/README.md.
   ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bink2/bink2.c
 )

@@ -1896,6 +1896,9 @@ bool LauncherUi::Draw(float width, float height) {
       wanted = TitleMusicFile(selected_);
     }
 #ifdef __ANDROID__
+    if (android::VideoSoundOn()) wanted.clear();
+#endif
+#ifdef __ANDROID__
     // The selected game's soul gem videos on the second screen (BottomScreen.java); none while a game starts.
     std::string video_game;
     std::filesystem::path video_rom;
@@ -1904,8 +1907,10 @@ bool LauncherUi::Draw(float width, float height) {
       video_rom = found_[selected_].rom;
     }
     static std::string videos_of = "-";
-    if (video_game != videos_of) {
+    static bool videos_german = false;
+    if (video_game != videos_of || german_ != videos_german) {
       videos_of = video_game;
+      videos_german = german_;
       // Where the videos can't be played (Giants' early Bink 2): the game's Skylanders as the games left their
       // pictures (Pictures/<game>/<id>-<variant>.png, FigurePicture), in the catalog's order, with their names.
       std::vector<std::string> pictures;
@@ -1927,7 +1932,7 @@ bool LauncherUi::Draw(float width, float height) {
           }
         }
       }
-      android::BottomVideos(video_game, video_rom, pictures);
+      android::BottomVideos(video_game, video_rom, pictures, german_);
     }
 #endif
     // The volume as the launcher's settings show it while they are open, before it is saved (#24).

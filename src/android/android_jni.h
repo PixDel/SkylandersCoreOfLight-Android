@@ -27,7 +27,8 @@ std::filesystem::path SdCard();
 bool AllFilesAccess();
 // The selected game (its key, "ssa", and rom folder; empty for none): its videos on the second screen, or where
 // it has none that can be played, its Skylanders' pictures (`pictures`: a file, its name, the next file, ...).
-void BottomVideos(const std::string& key, const std::filesystem::path& rom, const std::vector<std::string>& pictures);
+void BottomVideos(const std::string& key, const std::filesystem::path& rom, const std::vector<std::string>& pictures,
+                  bool german);
 void AskAllFilesAccess();
 
 // A GET over HTTPS through Java's HttpURLConnection (redirects only to HTTPS), the body handed to `sink` in pieces
@@ -42,6 +43,9 @@ bool StartGame(const std::string& key, const std::filesystem::path& lib_dir, con
                const std::vector<std::string>& extra_args, std::string& error);
 // Whether a game started from here is still running (its process).
 bool GameRunning();
+// The second screen's video plays with its sound (a two-finger tap there, BottomScreen.java): the launcher's title
+// music pauses meanwhile.
+bool VideoSoundOn();
 
 // The app's own version (versionName, e.g. "0.1.0"): its updates are releases of SkylandersCoreOfLight-Android.
 std::string AppVersion();

@@ -32,7 +32,17 @@ typedef struct Video {
   size_t packet_size;
   AVCodecContext* codec;
   AVFrame* frame;
+  // The first audio track's sound, decoded while `sound` is on, waiting in `pcm` (16-bit, interleaved) for Java.
+  uint32_t audio_rate, audio_flags;
+  int sound;
+  AVCodecContext* audio;
+  AVFrame* audio_frame;
+  int16_t* pcm;
+  size_t pcm_used, pcm_size;  // in samples (one per channel)
 } Video;
+
+#define BINK_AUD_USEDCT 0x1000
+#define BINK_AUD_STEREO 0x2000
 
 // FFmpeg's warnings and errors into logcat.
 static void Log(void* ptr, int level, const char* fmt, va_list args) {
@@ -58,6 +68,9 @@ static int Read32(FILE* f, uint32_t* v) {
 static void Close(Video* v) {
   if (!v) return;
   if (v->codec) avcodec_free_context(&v->codec);
+  if (v->audio) avcodec_free_context(&v->audio);
+  if (v->audio_frame) av_frame_free(&v->audio_frame);
+  free(v->pcm);
   if (v->frame) av_frame_free(&v->frame);
   if (v->file) fclose(v->file);
   free(v->index);
@@ -91,8 +104,17 @@ static Video* Open(const char* path) {
   // A newer field (libavformat/bink.c).
   const int extra = bink1 ? revision == 'k' : revision == 'i' || revision == 'j' || revision == 'k' || revision == 'n';
   if (extra && fseek(v->file, 4, SEEK_CUR)) goto bad;
-  // Per audio track: its largest decoded size, then its rate and flags, then its id.
-  if (fseek(v->file, 12L * v->audio_tracks, SEEK_CUR)) goto bad;
+  // Per audio track: its largest decoded size, then its rate and flags, then its id. The first track's are kept.
+  if (fseek(v->file, 4L * v->audio_tracks, SEEK_CUR)) goto bad;
+  for (uint32_t t = 0; t < v->audio_tracks; ++t) {
+    uint32_t rate_flags;
+    if (!Read32(v->file, &rate_flags)) goto bad;
+    if (t == 0) {
+      v->audio_rate = rate_flags & 0xFFFF;
+      v->audio_flags = rate_flags >> 16;
+    }
+  }
+  if (fseek(v->file, 4L * v->audio_tracks, SEEK_CUR)) goto bad;
   v->index = malloc(sizeof(uint32_t) * (v->frames + 1));
   if (!v->index) goto bad;
   for (uint32_t i = 0; i < v->frames; ++i) {
@@ -145,7 +167,68 @@ static void ToRgba(const AVFrame* f, uint8_t* out, uint32_t stride, uint32_t w, 
   }
 }
 
-// The next frame into `bitmap`: 1, 0 at the video's end, -1 on an error.
+// The first audio track's packet (with its leading sample count, as libavformat/bink.c hands it on) into v->pcm.
+static void DecodeSound(Video* v, const uint8_t* data, uint32_t size) {
+  if (!v->audio) {
+    const AVCodec* decoder = avcodec_find_decoder(v->audio_flags & BINK_AUD_USEDCT ? AV_CODEC_ID_BINKAUDIO_DCT
+                                                                                   : AV_CODEC_ID_BINKAUDIO_RDFT);
+    if (!decoder || !v->audio_rate || !(v->audio = avcodec_alloc_context3(decoder)) ||
+        !(v->audio_frame = av_frame_alloc())) {
+      v->sound = 0;
+      return;
+    }
+    v->audio->sample_rate = (int)v->audio_rate;
+    v->audio->channels = v->audio_flags & BINK_AUD_STEREO ? 2 : 1;
+    v->audio->codec_tag = v->tag;
+    v->audio->extradata = av_mallocz(4 + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (v->audio->extradata) {
+      v->audio->extradata_size = 4;
+      memcpy(v->audio->extradata, &v->tag, 4);
+    }
+    if (avcodec_open2(v->audio, decoder, NULL) < 0) {
+      LOGW("video: its sound can't be decoded");
+      avcodec_free_context(&v->audio);
+      v->sound = 0;
+      return;
+    }
+  }
+  uint8_t* copy = av_malloc(size + AV_INPUT_BUFFER_PADDING_SIZE);
+  if (!copy) return;
+  memcpy(copy, data, size);
+  memset(copy + size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+  AVPacket packet = {0};
+  av_init_packet(&packet);
+  packet.data = copy;
+  packet.size = (int)size;
+  const int sent = avcodec_send_packet(v->audio, &packet);
+  av_free(copy);
+  if (sent < 0) return;
+  const int channels = v->audio->channels;
+  while (avcodec_receive_frame(v->audio, v->audio_frame) == 0) {
+    const AVFrame* f = v->audio_frame;
+    const size_t n = (size_t)f->nb_samples;
+    if (v->pcm_used + n > v->pcm_size) {
+      const size_t want = (v->pcm_used + n) * 2;
+      int16_t* bigger = realloc(v->pcm, want * channels * sizeof(int16_t));
+      if (!bigger) break;
+      v->pcm = bigger;
+      v->pcm_size = want;
+    }
+    int16_t* out = v->pcm + v->pcm_used * channels;
+    for (size_t i = 0; i < n; ++i) {
+      for (int c = 0; c < channels; ++c) {
+        // Planar (the DCT variant) or interleaved (RDFT).
+        const float x = f->format == AV_SAMPLE_FMT_FLTP ? ((const float*)f->data[c])[i]
+                                                        : ((const float*)f->data[0])[i * channels + c];
+        const float y = x * 32767.0f;
+        *out++ = (int16_t)(y > 32767.0f ? 32767 : y < -32768.0f ? -32768 : y);
+      }
+    }
+    v->pcm_used += n;
+    av_frame_unref(v->audio_frame);
+  }
+}
+
 // The next frame into v->frame: 1, 0 at the video's end, -1 on an error.
 static int Decode(Video* v) {
   while (v->next < v->frames) {
@@ -166,6 +249,7 @@ static int Decode(Video* v) {
       if (skip + 4 > size) return -1;
       const uint32_t audio = Rl32(v->packet + skip);
       if (audio > size - skip - 4) return -1;
+      if (t == 0 && v->sound && audio >= 4) DecodeSound(v, v->packet + skip + 4, audio);
       skip += 4 + audio;
     }
     AVPacket packet = {0};
@@ -198,9 +282,23 @@ int main(int argc, char** argv) {
   const int frames = argc > 2 ? atoi(argv[2]) : 10;
   printf("%.4s %ux%u, %u frames, %u audio tracks\n", (const char*)&v->tag, v->width, v->height, v->frames,
          v->audio_tracks);
+  v->sound = v->audio_tracks > 0;
   int n = 0, r = 0;
   while (n < frames && (r = Decode(v)) > 0) ++n;
-  printf("decoded %d frames, last result %d\n", n, r);
+  int peak = 0;
+  for (size_t i = 0; i < v->pcm_used * (v->audio_flags & BINK_AUD_STEREO ? 2 : 1); ++i) {
+    const int x = abs(v->pcm[i]);
+    if (x > peak) peak = x;
+  }
+  printf("decoded %d frames, last result %d; sound %u Hz, flags %x: %zu samples, peak %d\n", n, r, v->audio_rate,
+         v->audio_flags, v->pcm_used, peak);
+  if (argc > 4) {  // the sound, raw 16-bit
+    FILE* raw = fopen(argv[4], "wb");
+    if (raw) {
+      fwrite(v->pcm, sizeof(int16_t), v->pcm_used * (v->audio_flags & BINK_AUD_STEREO ? 2 : 1), raw);
+      fclose(raw);
+    }
+  }
   if (n && argc > 3) {
     uint8_t* rgba = malloc((size_t)v->width * v->height * 4);
     ToRgba(v->frame, rgba, v->width * 4, v->width, v->height);
@@ -256,5 +354,38 @@ JNIEXPORT void JNICALL Java_de_pixdel_coreoflight_BinkVideo_close(JNIEnv* env, j
   (void)env;
   (void)cls;
   Close((Video*)(intptr_t)handle);
+}
+
+// The first audio track: its rate and channels into out[0..1], a rate of 0 without one.
+JNIEXPORT void JNICALL Java_de_pixdel_coreoflight_BinkVideo_audioInfo(JNIEnv* env, jclass cls, jlong handle,
+                                                                       jintArray out) {
+  (void)cls;
+  const Video* v = (const Video*)(intptr_t)handle;
+  if (!v) return;
+  const jint values[2] = {v->audio_tracks ? (jint)v->audio_rate : 0, v->audio_flags & BINK_AUD_STEREO ? 2 : 1};
+  (*env)->SetIntArrayRegion(env, out, 0, 2, values);
+}
+
+// Whether the sound is decoded from the next frame on.
+JNIEXPORT void JNICALL Java_de_pixdel_coreoflight_BinkVideo_sound(JNIEnv* env, jclass cls, jlong handle, jboolean on) {
+  (void)env;
+  (void)cls;
+  Video* v = (Video*)(intptr_t)handle;
+  if (v) v->sound = on && v->audio_tracks;
+}
+
+// The sound decoded so far into `out` (16-bit, interleaved): how many values were written; the rest waits.
+JNIEXPORT jint JNICALL Java_de_pixdel_coreoflight_BinkVideo_pcm(JNIEnv* env, jclass cls, jlong handle, jshortArray out) {
+  (void)cls;
+  Video* v = (Video*)(intptr_t)handle;
+  if (!v || !v->pcm_used) return 0;
+  const int channels = v->audio_flags & BINK_AUD_STEREO ? 2 : 1;
+  size_t n = v->pcm_used;
+  const size_t room = (size_t)(*env)->GetArrayLength(env, out) / channels;
+  if (n > room) n = room;
+  (*env)->SetShortArrayRegion(env, out, 0, (jsize)(n * channels), v->pcm);
+  memmove(v->pcm, v->pcm + n * channels, (v->pcm_used - n) * channels * sizeof(int16_t));
+  v->pcm_used -= n;
+  return (jint)(n * channels);
 }
 #endif

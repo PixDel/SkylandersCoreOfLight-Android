@@ -41,14 +41,19 @@ public final class Bridge {
         return java.util.Locale.getDefault().toLanguageTag();
     }
 
+    /** The second screen's video plays with its sound: the launcher's title music pauses (android_jni.cpp). */
+    static native void videoSound(boolean on);
+
     static volatile String bottomKey = "", bottomRom = "";
     static volatile String[] bottomPictures = new String[0];
+    static volatile boolean bottomGerman;  // the launcher's language
 
     /**
      * The game the launcher has selected ("ssa", its rom folder), "" for none: its videos on the second screen, or
      * where none can be played its Skylanders' pictures (a file, its name, the next file, ...).
      */
-    public static void bottomVideos(String key, String rom, String[] pictures) {
+    public static void bottomVideos(String key, String rom, String[] pictures, boolean german) {
+        bottomGerman = german;
         bottomKey = key;
         bottomRom = rom;
         bottomPictures = pictures != null ? pictures : new String[0];

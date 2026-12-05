@@ -33,7 +33,9 @@ import java.util.Map;
  * The second screen (the Ayn Thor's lower one) while the launcher is in front: the selected game's soul gem videos,
  * muted, one after another (Bink 1 and 2, libbinkvideo.so). A tap on the right half shows the next video, on the left
  * half the one before. A game whose videos can't be played (Giants' early Bink 2, "KB2e") shows its Skylanders'
- * pictures instead, five seconds each. While a game runs, its own SecondScreen (the portal) has the display.
+ * pictures instead, five seconds each. A tap with two fingers turns the videos' sound on (the video starts again
+ * with it, and the launcher's title music pauses) or off again. While a game runs, its own SecondScreen (the
+ * portal) has the display.
  */
 final class BottomScreen {
     private static final String TAG = "CoreOfLight";
@@ -52,6 +54,8 @@ final class BottomScreen {
     private final Map<String, String> names = new HashMap<>();  // the pictures' Skylanders
     private static final long PICTURE_MILLIS = 5000;
     private String[] fallback = new String[0];
+    private volatile boolean sound;  // the videos' sound (two fingers), the title music paused meanwhile
+    private boolean soundReported;
 
     private void usePictures() {
         for (int i = 0; i + 1 < fallback.length; i += 2) {
@@ -145,6 +149,7 @@ final class BottomScreen {
 
     private void dismiss() {
         stopPlayer();
+        reportSound(false);
         if (presentation != null) {
             try {
                 presentation.dismiss();
@@ -169,6 +174,26 @@ final class BottomScreen {
         view.setName(name != null ? name : nameOf(file), name != null);
         player = new Player(videos.get(current), view);
         player.start();
+        reportSound(sound && !file.getName().endsWith(".png"));
+    }
+
+    /** Two fingers: the sound on (the video from its start, with it) or off. */
+    private void toggleSound() {
+        sound = !sound;
+        boolean german = Bridge.bottomGerman;
+        if (view != null) view.flash(sound ? (german ? "Ton an" : "Sound on") : (german ? "Ton aus" : "Sound off"));
+        if (sound) play(); else reportSound(false);
+    }
+
+    /** The launcher's title music pauses while a video plays with its sound. */
+    private void reportSound(boolean on) {
+        if (on == soundReported) return;
+        soundReported = on;
+        try {
+            Bridge.videoSound(on);
+        } catch (Throwable t) {
+            Log.w(TAG, "bottom screen: " + t);
+        }
     }
 
     private void stopPlayer() {
@@ -266,6 +291,30 @@ final class BottomScreen {
             interrupt();
         }
 
+        /** A playing track for 16-bit sound, four seconds of room (Bink's first frames carry sound ahead). */
+        private android.media.AudioTrack audioTrack(int rate, int channels) {
+            try {
+                android.media.AudioTrack t = new android.media.AudioTrack.Builder()
+                        .setAudioAttributes(new android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build())
+                        .setAudioFormat(new android.media.AudioFormat.Builder()
+                                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(rate)
+                                .setChannelMask(channels == 2 ? android.media.AudioFormat.CHANNEL_OUT_STEREO
+                                                              : android.media.AudioFormat.CHANNEL_OUT_MONO)
+                                .build())
+                        .setBufferSizeInBytes(rate * channels * 2 * 4)
+                        .setTransferMode(android.media.AudioTrack.MODE_STREAM)
+                        .build();
+                t.play();
+                return t;
+            } catch (Throwable e) {
+                Log.w(TAG, "bottom screen: no sound, " + e);
+                return null;
+            }
+        }
+
         /** A picture instead of a video, for a while. */
         private void showPicture() {
             Bitmap b = android.graphics.BitmapFactory.decodeFile(file.getAbsolutePath());
@@ -295,7 +344,11 @@ final class BottomScreen {
                 return;
             }
             boolean failed = false;
+            android.media.AudioTrack track = null;
             try {
+                int[] audio = new int[2];
+                BinkVideo.audioInfo(handle, audio);
+                short[] pcm = new short[Math.max(1, audio[0]) * audio[1]];  // a second
                 int[] info = new int[3];
                 BinkVideo.info(handle, info);
                 Bitmap[] frames = {
@@ -307,8 +360,24 @@ final class BottomScreen {
                 for (int i = 0; !stop; ++i) {
                     Bitmap target = frames[i & 1];
                     int got;
+                    // The sound: on from the start (toggleSound starts the video again), off at any frame.
+                    if (i == 0 && sound && audio[0] > 0) {
+                        BinkVideo.sound(handle, true);
+                        track = audioTrack(audio[0], audio[1]);
+                    } else if (track != null && !sound) {
+                        BinkVideo.sound(handle, false);
+                        track.pause();
+                        track.flush();
+                        track.release();
+                        track = null;
+                    }
                     synchronized (target) {
                         got = BinkVideo.next(handle, target);
+                    }
+                    if (track != null) {
+                        for (int n; (n = BinkVideo.pcm(handle, pcm)) > 0; ) {
+                            track.write(pcm, 0, n, android.media.AudioTrack.WRITE_NON_BLOCKING);
+                        }
                     }
                     if (got <= 0) {
                         failed = got < 0 && i == 0;
@@ -325,6 +394,11 @@ final class BottomScreen {
                 }
             } catch (InterruptedException ignored) {
             } finally {
+                if (track != null) {
+                    track.pause();
+                    track.flush();
+                    track.release();
+                }
                 BinkVideo.close(handle);
             }
             if (!stop) ended(this, failed);
@@ -339,6 +413,9 @@ final class BottomScreen {
         private volatile Bitmap frame;
         private String name = "";
         private boolean nameAlways;  // a picture's: the whole time
+        private String note = "";
+        private long noteSince;
+        private boolean twoFingers;  // this touch became a two-finger tap: no next or previous
         private long nameSince;
         private final Rect source = new Rect();
         private final RectF target = new RectF();
@@ -351,6 +428,13 @@ final class BottomScreen {
             label.setTextAlign(Paint.Align.CENTER);
             label.setShadowLayer(6, 0, 2, Color.BLACK);
             shade.setColor(Color.argb(110, 0, 0, 0));
+        }
+
+        /** A short note ("Ton an") in the middle of the screen. */
+        void flash(String text) {
+            note = text;
+            noteSince = SystemClock.uptimeMillis();
+            invalidate();
         }
 
         void setFrame(Bitmap b) {
@@ -383,6 +467,17 @@ final class BottomScreen {
             }
             // The Skylander's name for a moment after each change.
             long age = SystemClock.uptimeMillis() - nameSince;
+            long noteAge = SystemClock.uptimeMillis() - noteSince;
+            if (!note.isEmpty() && noteAge < 1500) {
+                float size = getHeight() / 12f;
+                label.setTextSize(size);
+                label.setAlpha(255);
+                shade.setAlpha(140);
+                float y = getHeight() / 2f + size / 3f;
+                canvas.drawRect(getWidth() * 0.25f, y - size * 1.1f, getWidth() * 0.75f, y + size * 0.5f, shade);
+                canvas.drawText(note, getWidth() / 2f, y, label);
+                postInvalidateDelayed(50);
+            }
             if (nameAlways) age = 0;
             if (!name.isEmpty() && age < 3000) {
                 float size = getHeight() / 16f;
@@ -399,9 +494,22 @@ final class BottomScreen {
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
-            if (e.getActionMasked() == MotionEvent.ACTION_UP) {
-                step(e.getX() < getWidth() / 2f ? -1 : 1);
-                performClick();
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    twoFingers = false;
+                    break;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    if (!twoFingers && e.getPointerCount() == 2) {
+                        twoFingers = true;
+                        toggleSound();
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    if (!twoFingers) step(e.getX() < getWidth() / 2f ? -1 : 1);
+                    performClick();
+                    break;
+                default:
+                    break;
             }
             return true;
         }

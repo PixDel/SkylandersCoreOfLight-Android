@@ -7,6 +7,7 @@
 #include <android/log.h>
 #include <jni.h>
 
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
 
@@ -118,18 +119,19 @@ bool AllFilesAccess() {
   return !Clear(env) && ok;
 }
 
-void BottomVideos(const std::string& key, const fs::path& rom, const std::vector<std::string>& pictures) {
+void BottomVideos(const std::string& key, const fs::path& rom, const std::vector<std::string>& pictures,
+                  bool german) {
   JNIEnv* env = Env();
   if (!env || !g_bridge) return;
   jmethodID id = env->GetStaticMethodID(g_bridge, "bottomVideos",
-                                        "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V");
+                                        "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Z)V");
   if (!id) {
     Clear(env);
     return;
   }
   jstring a = env->NewStringUTF(key.c_str()), b = env->NewStringUTF(rom.string().c_str());
   jobjectArray c = Strings(env, pictures);
-  env->CallStaticVoidMethod(g_bridge, id, a, b, c);
+  env->CallStaticVoidMethod(g_bridge, id, a, b, c, jboolean(german));
   env->DeleteLocalRef(a);
   env->DeleteLocalRef(b);
   if (c) env->DeleteLocalRef(c);
@@ -256,3 +258,14 @@ std::string InstallApk(const fs::path& apk) {
 void OpenUrl(const std::string& url) { SDL_OpenURL(url.c_str()); }
 
 }  // namespace coreoflight::android
+
+// BottomScreen.java: whether the second screen's video plays with its sound.
+namespace {
+std::atomic<bool> g_video_sound{false};
+}
+
+bool coreoflight::android::VideoSoundOn() { return g_video_sound.load(); }
+
+extern "C" JNIEXPORT void JNICALL Java_de_pixdel_coreoflight_Bridge_videoSound(JNIEnv*, jclass, jboolean on) {
+  g_video_sound.store(on != JNI_FALSE);
+}
