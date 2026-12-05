@@ -387,6 +387,9 @@ void LauncherUi::ApplyHubSettings() {
   // Handheld mode (#39): bigger screens (hints.h UiScale), games set up at 1x.
   g_handheld_active = HandheldActive(hub_.handheld);
   g_ui_zoom = g_handheld_active ? kHandheldZoom : 1.0f;
+#ifdef __ANDROID__
+  g_ui_zoom = 1.12f;  // a phone or handheld screen, held closer than a TV but small: text a little larger
+#endif
   // The games' folder chosen in the setup, unless the command line or coreoflight.ini set one.
   if (!hub_.games_dir.empty() && !GamesFolderChosen()) {
     // Under Wine through Z:\var\home rather than the /home link (RealFolder).
@@ -3783,10 +3786,37 @@ bool LauncherUi::DrawScreens(float width, float height) {
       selected_ = i;
       top_focus_ = -1;
     }
+#ifdef __ANDROID__
+    // Touch: a tap chooses the card, a tap on the chosen one starts it (on lifting the finger), and holding a
+    // finger on a card opens its settings (what the right mouse button does on a PC).
+    static size_t touch_card = SIZE_MAX;
+    static bool touch_long = false;
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+      touch_card = i;
+      touch_long = false;
+    }
+    if (touch_card == i && !touch_long && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        io.MouseDownDuration[ImGuiMouseButton_Left] > 0.5f &&
+        ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f).x * ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f).x +
+                ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f).y * ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f).y <
+            900.0f) {
+      touch_long = true;
+      selected_ = i;
+      OpenSettings(i);
+    }
+    if (touch_card == i && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+      if (!touch_long && hovered) {
+        if (selected_ == i) Start(i);
+        selected_ = i;
+      }
+      touch_card = SIZE_MAX;
+    }
+#else
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
       if (selected_ == i) Start(i);
       selected_ = i;
     }
+#endif
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
       selected_ = i;
       OpenSettings(i);

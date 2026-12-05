@@ -135,10 +135,14 @@ void UpdateHintInput() {
   // The mouse counts once it is moved on purpose; the window coming up (or moving) under a resting
   // cursor in the first second doesn't make a controller player's hints keys.
   const bool moved = ImGui::GetTime() > 1.0 && io.MouseDelta.x * io.MouseDelta.x + io.MouseDelta.y * io.MouseDelta.y > 4.0f;
+#ifndef __ANDROID__
   if (moved || io.MouseWheel != 0.0f || ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
       ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
     g_wanted = 1.0f;
   }
+#else
+  (void)moved;  // Android: the "mouse" is a finger; Enter/Tab/Esc mean nothing on a touch screen
+#endif
   if (g_controller_only) g_wanted = 0.0f;
   const float step = io.DeltaTime / kFadeSeconds;
   g_shown = g_wanted > g_shown ? std::min(g_wanted, g_shown + step) : std::max(g_wanted, g_shown - step);

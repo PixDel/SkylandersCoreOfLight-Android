@@ -17,8 +17,8 @@
 > | Folder browser, disc search | drives, Home, Downloads | also the microSD card and the device's storage; "Find my discs" searches both |
 > | Removing a game | (not in the launcher) | **"Remove game"** in a game's settings: its code and Core of Light's own disc copy go, **saves, settings, play time and every Skylander stay** in `Documents/Skylanders`, so the next game (or the same one installed again) goes on with the same figures. A disc folder of the player's own is never deleted; refused while a game runs |
 > | Updates | GitHub releases of tsapZ's repositories, the launcher updates itself | the same mechanism, pointed at PixDel's Android repositories (`src/updates.cpp`): the games' packages, and the app itself (`CoreOfLight-<version>-android-arm64.apk`, installed through Android's package installer after the player's yes; it must be signed with the same key). No update is installed under a running game |
-> | Game settings | asked from the game (`--settings_schema`) | the same, the game's Android build run once in the `:game` process; the package's `settings_schema.json` (from the PC build) is the fallback |
-> | Input, logging | mouse, keyboard, pads; a log file | taps and touch as well; the log also goes to logcat (tag `CoreOfLight`) |
+> | Game settings | asked from the game (`--settings_schema`) | the same, the game's Android build run once in the `:game` process (the current values read from the settings file each time); the package's `settings_schema.json` (from the PC build) is the fallback. The game's own menu keeps its graphics page and "Restart the game" (no `--started_by_launcher`), both edit the file the card shows; the games' menus start at "Very large" |
+> | Input, logging | mouse, keyboard, pads; a log file | taps and touch as well (hold a card for its settings, drag the settings rows to scroll, controller hints stay after a tap; text 1.12x); the log also goes to logcat (tag `CoreOfLight`) |
 > | Network | libcurl | Java's HttpURLConnection, HTTPS only (`android/.../Http.java`) |
 > | Hashes, archives, USB portal | OpenSSL, libarchive, libusb | zarchive's SHA-256, a small MD5, ZIPs only; no USB portal yet |
 >

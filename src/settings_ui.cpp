@@ -439,6 +439,24 @@ void SettingsScreen::Draw(float width, float height) {
     wheel_ -= float(steps);
     scroll_ -= steps;
   }
+#ifdef __ANDROID__
+  // Touch: a finger dragged up or down over the rows scrolls them (a row a row's height); a tap acts on lifting.
+  static bool list_drag = false;
+  static int list_drag_scroll = 0;
+  if (!asking && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && io.MousePos.x >= left && io.MousePos.x < left + list_w &&
+      io.MousePos.y >= list_top && io.MousePos.y < bottom) {
+    list_drag = true;
+    list_drag_scroll = scroll_;
+  }
+  const float touch_dy = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f).y;
+  const bool touch_moved = std::fabs(touch_dy) > 20 * u ||
+                           std::fabs(ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f).x) > 20 * u;
+  if (list_drag && dragging_ < 0 && ImGui::IsMouseDown(ImGuiMouseButton_Left) && std::fabs(touch_dy) > 20 * u) {
+    scroll_ = list_drag_scroll - int(std::lround(touch_dy / row_h));
+  }
+  const bool touch_tap = list_drag && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !touch_moved;
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) list_drag = false;
+#endif
   if (follow) {
     if (row_ < scroll_) scroll_ = row_;
     if (row_ >= scroll_ + visible) scroll_ = row_ - visible + 1;
@@ -467,7 +485,12 @@ void SettingsScreen::Draw(float width, float height) {
     }
     // A left click steps forward, on the "<" left of the value back (Core of Light #172: a tap on
     // the "<" went forward, 30 -> 60 -> 120); see the value's place below.
+#ifdef __ANDROID__
+    const bool left_click = hovered && !slider && touch_tap;
+    if (left_click) row_ = i;  // no hover move came before the tap
+#else
     const bool left_click = hovered && !slider && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+#endif
     if (hovered && !slider && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
       row_ = i;
       Step(-1);

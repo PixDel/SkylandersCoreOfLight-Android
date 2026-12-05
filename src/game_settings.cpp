@@ -287,6 +287,19 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   if (!out) return nullptr;
 #ifdef __ANDROID__
   out->config_file = config;  // the PC build's schema names its own file
+  // The schema is written once and kept, its "value"s are those of that moment: the current ones are in the
+  // settings file (changed here or in the game's own menu since).
+  const auto current = ReadIni(config);
+  for (GameSettingsPage& page : out->pages) {
+    for (GameSetting& s : page.settings) {
+      if (s.cvar.empty()) continue;
+      const auto it = current.find(s.cvar);
+      if (it == current.end()) continue;
+      std::string v = it->second;
+      if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size() - 2);
+      s.value = v;
+    }
+  }
 #endif
   // A button of the launcher's own at the end of the graphics page: the game's shader cache emptied
   // (the owner's wish, 2026-10-24, after a colleague saw a tinted picture following a graphics

@@ -30,6 +30,7 @@
 #ifdef __ANDROID__
 #include "android/android_jni.h"
 #include "zip_extract.h"
+#include "game_settings.h"  // WriteGameSetting
 #endif
 #include "updates.h"  // Offline
 
@@ -382,7 +383,11 @@ bool StartGame(const Found& game, std::string& error, void** process) {
   // here, the game's F4 menu leaves out the graphics and start-up settings: they are on its card
   // (skylanders-portal settings_menu.h, #10).
   std::vector<std::string> args = ProfileArgs(game.exe);
+#ifndef __ANDROID__
   args.emplace_back("--started_by_launcher=true");
+#endif
+  // Android: not passed. The game's own menu keeps its graphics page and "Restart the game" (the app's
+  // RestartActivity starts it again with the same intent); both edit the settings file the card shows.
   // The profile's name as the player's gamertag, where a game shows one (the SDK's user_name, up to
   // 15 characters; quotes left out so the command line stays whole).
   std::string name = ActiveProfile().name;
@@ -409,6 +414,9 @@ bool StartGame(const Found& game, std::string& error, void** process) {
     }
   }
   const fs::path config = game.exe.parent_path() / (UserDataName(game.exe) + ".toml");
+  // The games' own menus a size larger than their Android default (Large, 1.15) on a handheld's screen: "Very
+  // large", until the player picks a size in the game's menu or on its card.
+  if (!ReadIni(config).contains("menu_scale")) WriteGameSetting(config, "UI", "menu_scale", "float", "1.3");
   if (!android::StartGame(key, game.exe.parent_path(), game.rom, user_data, config, rest, error)) return false;
   *process = AndroidGameHandle();
   return true;
