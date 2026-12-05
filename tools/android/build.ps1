@@ -41,6 +41,7 @@ if ($LASTEXITCODE -ne 0) { throw "native build failed" }
 New-Item -ItemType Directory -Force $JniDir | Out-Null
 Get-ChildItem $JniDir -Filter *.so | Remove-Item -Force
 Copy-Item (Join-Path $BuildDir "libmain.so") $JniDir -Force
+Copy-Item (Join-Path $BuildDir "libbinkvideo.so") $JniDir -Force
 Copy-Item (Join-Path $BuildDir "SDL\libSDL3.so") $JniDir -Force
 Copy-Item (Join-Path $Ndk "toolchains\llvm\prebuilt\windows-x86_64\sysroot\usr\lib\aarch64-linux-android\libc++_shared.so") $JniDir -Force
 # Mesa Turnip (MIT) for the games on Adreno GPUs: once in the app, not in every game package.
@@ -58,6 +59,10 @@ Copy-Item (Join-Path $Root "thirdparty\zstd\LICENSE") (Join-Path $Licenses "zstd
 Copy-Item (Join-Path $Root "thirdparty\zarchive\LICENSE") (Join-Path $Licenses "zarchive.txt") -Force
 Copy-Item (Join-Path $Root "thirdparty\skylanders-portal\LICENSE") (Join-Path $Licenses "skylanders-portal.txt") -Force
 Copy-Item (Join-Path $Root "fonts\OFL.txt") (Join-Path $Licenses "fonts-OFL.txt") -Force
+# libbinkvideo.so: FFmpeg's libavutil and libavcodec (LGPL 2.1+) with the Bink 2 decoder (thirdparty/bink2).
+Copy-Item (Join-Path $Root "thirdparty\FFmpeg\COPYING.LGPLv2.1") (Join-Path $Licenses "FFmpeg-LGPL-2.1.txt") -Force
+"libbinkvideo.so: FFmpeg 4.4 (https://ffmpeg.org, source: https://github.com/wmarti/FFmpeg) with Paul B Mahol's Bink 2 decoder (ffmpeg-devel, 2022-06-01), LGPL 2.1 or later; see FFmpeg-LGPL-2.1.txt" |
+    Set-Content -Encoding ascii (Join-Path $Licenses "FFmpeg.txt")
 "Mesa Turnip (libvulkan_turnip.so): MIT license, https://docs.mesa3d.org/license.html" |
     Set-Content -Encoding ascii (Join-Path $Licenses "turnip.txt")
 

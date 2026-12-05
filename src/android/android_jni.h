@@ -25,6 +25,9 @@ std::filesystem::path SharedStorage();
 std::filesystem::path SdCard();
 // Whether the app may use all files (MANAGE_EXTERNAL_STORAGE), and opens Android's page to allow it.
 bool AllFilesAccess();
+// The selected game (its key, "ssa", and rom folder; empty for none): its videos on the second screen, or where
+// it has none that can be played, its Skylanders' pictures (`pictures`: a file, its name, the next file, ...).
+void BottomVideos(const std::string& key, const std::filesystem::path& rom, const std::vector<std::string>& pictures);
 void AskAllFilesAccess();
 
 // A GET over HTTPS through Java's HttpURLConnection (redirects only to HTTPS), the body handed to `sink` in pieces

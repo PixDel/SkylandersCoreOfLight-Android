@@ -20,6 +20,9 @@ set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/SDL SDL EXCLUDE_FROM_ALL)
 
+# libbinkvideo.so: the bottom screen's videos (cmake/ffmpeg_bink.cmake).
+include(${CMAKE_CURRENT_LIST_DIR}/ffmpeg_bink.cmake)
+
 # The portal's Alchemy readers (as its CMakeLists builds them without an SDK).
 add_library(skylanders_alchemy STATIC
   ${PORTAL_DIR}/src/alchemy/iga_archive.cpp
@@ -79,4 +82,5 @@ macro(coreoflight_android_link)
     android
     log
   )
+  add_dependencies(coreoflight binkvideo)
 endmacro()

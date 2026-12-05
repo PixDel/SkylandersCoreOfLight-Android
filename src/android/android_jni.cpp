@@ -118,6 +118,24 @@ bool AllFilesAccess() {
   return !Clear(env) && ok;
 }
 
+void BottomVideos(const std::string& key, const fs::path& rom, const std::vector<std::string>& pictures) {
+  JNIEnv* env = Env();
+  if (!env || !g_bridge) return;
+  jmethodID id = env->GetStaticMethodID(g_bridge, "bottomVideos",
+                                        "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V");
+  if (!id) {
+    Clear(env);
+    return;
+  }
+  jstring a = env->NewStringUTF(key.c_str()), b = env->NewStringUTF(rom.string().c_str());
+  jobjectArray c = Strings(env, pictures);
+  env->CallStaticVoidMethod(g_bridge, id, a, b, c);
+  env->DeleteLocalRef(a);
+  env->DeleteLocalRef(b);
+  if (c) env->DeleteLocalRef(c);
+  Clear(env);
+}
+
 void AskAllFilesAccess() {
   JNIEnv* env = Env();
   if (!env || !g_bridge) return;

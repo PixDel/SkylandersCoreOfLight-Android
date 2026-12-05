@@ -31,7 +31,18 @@ public class CoreOfLightActivity extends SDLActivity {
         // The launcher's own folder is files/ (platform.cpp SelfExePath): its fonts come from the APK's assets.
         copyAssets("fonts", new File(getFilesDir(), "fonts"));
         super.onCreate(savedInstanceState);
+        bottomScreen = new BottomScreen(this);
+        bottomScreen.select(Bridge.bottomKey, Bridge.bottomRom, Bridge.bottomPictures);
         if (!Bridge.allFilesAccess()) askForStorage();
+    }
+
+    // The selected game's videos on the second screen (BottomScreen.java), chosen by the launcher (Bridge.bottomVideos).
+    static BottomScreen bottomScreen;
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (bottomScreen != null) bottomScreen.pause();
     }
 
     // The game said it ends (its menu's "quit" starts this activity with this extra): it is not brought back.
@@ -59,6 +70,7 @@ public class CoreOfLightActivity extends SDLActivity {
         long now = android.os.SystemClock.elapsedRealtime();
         boolean ending = gameEndedAt != 0 && now - gameEndedAt < 5000;
         if (!ending && !Bridge.settingsRunRecently() && Bridge.gameRunning()) Bridge.showGame();
+        if (bottomScreen != null) bottomScreen.resume();
     }
 
     @Override

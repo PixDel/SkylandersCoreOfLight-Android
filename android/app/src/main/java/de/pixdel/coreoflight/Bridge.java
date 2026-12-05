@@ -41,6 +41,21 @@ public final class Bridge {
         return java.util.Locale.getDefault().toLanguageTag();
     }
 
+    static volatile String bottomKey = "", bottomRom = "";
+    static volatile String[] bottomPictures = new String[0];
+
+    /**
+     * The game the launcher has selected ("ssa", its rom folder), "" for none: its videos on the second screen, or
+     * where none can be played its Skylanders' pictures (a file, its name, the next file, ...).
+     */
+    public static void bottomVideos(String key, String rom, String[] pictures) {
+        bottomKey = key;
+        bottomRom = rom;
+        bottomPictures = pictures != null ? pictures : new String[0];
+        BottomScreen screen = CoreOfLightActivity.bottomScreen;
+        if (screen != null) screen.select(key, rom, bottomPictures);
+    }
+
     public static String cacheDir() {
         return context().getCacheDir().getAbsolutePath();
     }

@@ -1895,6 +1895,41 @@ bool LauncherUi::Draw(float width, float height) {
         !found_[selected_].exe.empty()) {
       wanted = TitleMusicFile(selected_);
     }
+#ifdef __ANDROID__
+    // The selected game's soul gem videos on the second screen (BottomScreen.java); none while a game starts.
+    std::string video_game;
+    std::filesystem::path video_rom;
+    if (running_key_.empty() && selected_ < found_.size() && !found_[selected_].exe.empty()) {
+      video_game = AllGames()[selected_].key;
+      video_rom = found_[selected_].rom;
+    }
+    static std::string videos_of = "-";
+    if (video_game != videos_of) {
+      videos_of = video_game;
+      // Where the videos can't be played (Giants' early Bink 2): the game's Skylanders as the games left their
+      // pictures (Pictures/<game>/<id>-<variant>.png, FigurePicture), in the catalog's order, with their names.
+      std::vector<std::string> pictures;
+      if (!video_game.empty()) {
+        const std::string game = AllGames()[selected_].name_en;
+        const std::filesystem::path roots[] = {ProfilePicturesDir(ActiveProfile()) / PathFromUtf8(game),
+                                               MainFiguresDir().parent_path() / "Pictures" / PathFromUtf8(game)};
+        for (const skylanders::portal::SkylanderInfo& info : skylanders::portal::AllSkylanders()) {
+          if (info.game != game) continue;
+          char name[32];
+          std::snprintf(name, sizeof(name), "%u-%u.png", unsigned(info.id), unsigned(info.variant));
+          for (const std::filesystem::path& root : roots) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(root / name, ec)) {
+              pictures.push_back((root / name).string());
+              pictures.emplace_back(info.name);
+              break;
+            }
+          }
+        }
+      }
+      android::BottomVideos(video_game, video_rom, pictures);
+    }
+#endif
     // The volume as the launcher's settings show it while they are open, before it is saved (#24).
     int volume = hub_.music_volume;
     if (hub_screen_.is_open()) {
