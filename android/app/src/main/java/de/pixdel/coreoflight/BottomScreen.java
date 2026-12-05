@@ -34,7 +34,7 @@ import java.util.Map;
  * muted, one after another (Bink 1 and 2, libbinkvideo.so). A tap on the right half shows the next video, on the left
  * half the one before. A game whose videos can't be played (Giants' early Bink 2, "KB2e") shows its Skylanders'
  * pictures instead, five seconds each. A tap with two fingers turns the videos' sound on (the video starts again
- * with it, and the launcher's title music pauses) or off again. While a game runs, its own SecondScreen (the
+ * with it, and the launcher's title music pauses) or off again; a speaker at the top right shows which. While a game runs, its own SecondScreen (the
  * portal) has the display.
  */
 final class BottomScreen {
@@ -180,8 +180,7 @@ final class BottomScreen {
     /** Two fingers: the sound on (the video from its start, with it) or off. */
     private void toggleSound() {
         sound = !sound;
-        boolean german = Bridge.bottomGerman;
-        if (view != null) view.flash(sound ? (german ? "Ton an" : "Sound on") : (german ? "Ton aus" : "Sound off"));
+        if (view != null) view.invalidate();  // its speaker symbol
         if (sound) play(); else reportSound(false);
     }
 
@@ -291,7 +290,7 @@ final class BottomScreen {
             interrupt();
         }
 
-        /** A playing track for 16-bit sound, four seconds of room (Bink's first frames carry sound ahead). */
+        /** A playing track for 16-bit sound, two seconds of room (Bink's first frames carry sound ahead). */
         private android.media.AudioTrack audioTrack(int rate, int channels) {
             try {
                 android.media.AudioTrack t = new android.media.AudioTrack.Builder()
@@ -304,9 +303,12 @@ final class BottomScreen {
                                 .setChannelMask(channels == 2 ? android.media.AudioFormat.CHANNEL_OUT_STEREO
                                                               : android.media.AudioFormat.CHANNEL_OUT_MONO)
                                 .build())
-                        .setBufferSizeInBytes(rate * channels * 2 * 4)
+                        .setBufferSizeInBytes(rate * channels * 2 * 2)
                         .setTransferMode(android.media.AudioTrack.MODE_STREAM)
                         .build();
+                // Playing as soon as a little is there: by default a stream waits for a full buffer, which put the
+                // sound seconds behind the picture.
+                if (android.os.Build.VERSION.SDK_INT >= 31) t.setStartThresholdInFrames(Math.max(256, rate / 50));
                 t.play();
                 return t;
             } catch (Throwable e) {
@@ -349,6 +351,11 @@ final class BottomScreen {
                 int[] audio = new int[2];
                 BinkVideo.audioInfo(handle, audio);
                 short[] pcm = new short[Math.max(1, audio[0]) * audio[1]];  // a second
+                // Decoded sound the track had no room for yet (16-bit, interleaved).
+                short[] pending = new short[pcm.length * 2];
+                int pendingLength = 0;
+                android.media.AudioTimestamp stamp = new android.media.AudioTimestamp();
+                long audioSeen = -1, audioSeenAt = 0;
                 int[] info = new int[3];
                 BinkVideo.info(handle, info);
                 Bitmap[] frames = {
@@ -376,7 +383,17 @@ final class BottomScreen {
                     }
                     if (track != null) {
                         for (int n; (n = BinkVideo.pcm(handle, pcm)) > 0; ) {
-                            track.write(pcm, 0, n, android.media.AudioTrack.WRITE_NON_BLOCKING);
+                            if (pendingLength + n > pending.length) {
+                                pending = java.util.Arrays.copyOf(pending, (pendingLength + n) * 2);
+                            }
+                            System.arraycopy(pcm, 0, pending, pendingLength, n);
+                            pendingLength += n;
+                        }
+                        int written = pendingLength > 0
+                                ? track.write(pending, 0, pendingLength, android.media.AudioTrack.WRITE_NON_BLOCKING) : 0;
+                        if (written > 0) {
+                            System.arraycopy(pending, written, pending, 0, pendingLength - written);
+                            pendingLength -= written;
                         }
                     }
                     if (got <= 0) {
@@ -385,6 +402,33 @@ final class BottomScreen {
                     }
                     view.setFrame(target);
                     due += frameNanos;
+                    // With sound the picture follows the sound's clock (what has been heard), so they stay together.
+                    boolean followed = false;
+                    while (track != null && !stop) {
+                        long now = System.nanoTime();
+                        long heard;
+                        if (track.getTimestamp(stamp)) {
+                            heard = stamp.framePosition * 1000000000L / audio[0] + (now - stamp.nanoTime);
+                        } else {
+                            heard = (track.getPlaybackHeadPosition() & 0xFFFFFFFFL) * 1000000000L / audio[0];
+                        }
+                        if (heard / 1000000 != audioSeen) {
+                            audioSeen = heard / 1000000;
+                            audioSeenAt = now;
+                        }
+                        // A clock that stands (the sound not started, or stopped) for long: the wall clock instead.
+                        if (now - audioSeenAt > 300000000L) break;
+                        long ahead = (i + 1) * frameNanos - heard;
+                        if (ahead <= 0) {
+                            followed = true;
+                            break;
+                        }
+                        Thread.sleep(Math.max(1, Math.min(ahead / 1000000, 20)));
+                    }
+                    if (followed) {
+                        due = SystemClock.elapsedRealtimeNanos();
+                        continue;
+                    }
                     long wait = due - SystemClock.elapsedRealtimeNanos();
                     if (wait > 0) {
                         Thread.sleep(wait / 1000000, (int) (wait % 1000000));
@@ -413,8 +457,8 @@ final class BottomScreen {
         private volatile Bitmap frame;
         private String name = "";
         private boolean nameAlways;  // a picture's: the whole time
-        private String note = "";
-        private long noteSince;
+        private final Paint speaker = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path cone = new android.graphics.Path();
         private boolean twoFingers;  // this touch became a two-finger tap: no next or previous
         private long nameSince;
         private final Rect source = new Rect();
@@ -428,13 +472,6 @@ final class BottomScreen {
             label.setTextAlign(Paint.Align.CENTER);
             label.setShadowLayer(6, 0, 2, Color.BLACK);
             shade.setColor(Color.argb(110, 0, 0, 0));
-        }
-
-        /** A short note ("Ton an") in the middle of the screen. */
-        void flash(String text) {
-            note = text;
-            noteSince = SystemClock.uptimeMillis();
-            invalidate();
         }
 
         void setFrame(Bitmap b) {
@@ -467,17 +504,7 @@ final class BottomScreen {
             }
             // The Skylander's name for a moment after each change.
             long age = SystemClock.uptimeMillis() - nameSince;
-            long noteAge = SystemClock.uptimeMillis() - noteSince;
-            if (!note.isEmpty() && noteAge < 1500) {
-                float size = getHeight() / 12f;
-                label.setTextSize(size);
-                label.setAlpha(255);
-                shade.setAlpha(140);
-                float y = getHeight() / 2f + size / 3f;
-                canvas.drawRect(getWidth() * 0.25f, y - size * 1.1f, getWidth() * 0.75f, y + size * 0.5f, shade);
-                canvas.drawText(note, getWidth() / 2f, y, label);
-                postInvalidateDelayed(50);
-            }
+            if (!nameAlways) drawSpeaker(canvas);  // videos only: the pictures have no sound
             if (nameAlways) age = 0;
             if (!name.isEmpty() && age < 3000) {
                 float size = getHeight() / 16f;
@@ -489,6 +516,35 @@ final class BottomScreen {
                 canvas.drawRect(0, y - size * 1.2f, getWidth(), y + size * 0.5f, shade);
                 canvas.drawText(name, getWidth() / 2f, y, label);
                 if (!nameAlways) postInvalidateDelayed(50);
+            }
+        }
+
+        /** Top right: a speaker with sound waves while the sound is on, struck through while it's off. */
+        private void drawSpeaker(Canvas canvas) {
+            float u = getHeight() / 26f, x = getWidth() - u * 3.6f, y = u * 1.6f;
+            speaker.setShadowLayer(u * 0.3f, 0, u * 0.08f, Color.BLACK);
+            speaker.setColor(Color.argb(sound ? 230 : 170, 255, 255, 255));
+            speaker.setStyle(Paint.Style.FILL);
+            cone.reset();
+            cone.moveTo(x, y - u * 0.35f);
+            cone.lineTo(x + u * 0.45f, y - u * 0.35f);
+            cone.lineTo(x + u * 1.05f, y - u * 0.9f);
+            cone.lineTo(x + u * 1.05f, y + u * 0.9f);
+            cone.lineTo(x + u * 0.45f, y + u * 0.35f);
+            cone.lineTo(x, y + u * 0.35f);
+            cone.close();
+            canvas.drawPath(cone, speaker);
+            speaker.setStyle(Paint.Style.STROKE);
+            speaker.setStrokeCap(Paint.Cap.ROUND);
+            speaker.setStrokeWidth(u * 0.16f);
+            if (sound) {
+                for (int w = 1; w <= 2; ++w) {
+                    float r = u * (0.55f + 0.45f * w);
+                    canvas.drawArc(x + u * 0.9f - r, y - r, x + u * 0.9f + r, y + r, -45, 90, false, speaker);
+                }
+            } else {
+                speaker.setColor(Color.rgb(235, 80, 70));
+                canvas.drawLine(x - u * 0.2f, y + u * 1.0f, x + u * 2.0f, y - u * 1.0f, speaker);
             }
         }
 
