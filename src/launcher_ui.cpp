@@ -892,8 +892,23 @@ void LauncherUi::DrawStartBackdrop(ImDrawList* dl, float width, float height) {
     if (picture.empty() || alpha <= 0.0f) return;
     if (const ImTextureID texture = LoadTexture(picture)) {
       const float scale = std::max(width / 1920.0f, height / 1080.0f), bw = 1920 * scale, bh = 1080 * scale;
+#ifdef __ANDROID__
+      // The logo in each disc's dashboard picture sits somewhere else (Swap Force's low on the right, Spyro's
+      // Adventure's high): the picture moved so its logo is in the middle of the screen, behind the cards, the
+      // same for every game; the strip that uncovers shows it mirrored (textures.cpp). Centres measured on
+      // the 1920x1080 pictures (nxebg.jpg); Trap Team's has no logo.
+      ImVec2 logo{960, 540};
+      const std::string folder = PathUtf8(picture.parent_path().filename());
+      if (folder == "Spyro's Adventure") logo = {952, 492};
+      else if (folder == "Giants") logo = {952, 540};
+      else if (folder == "Swap Force") logo = {1194, 712};
+      const ImVec2 uv0{(logo.x - 960) / 1920.0f, (logo.y - 540) / 1080.0f};
+      dl->AddImage(texture, {(width - bw) * 0.5f, (height - bh) * 0.5f}, {(width + bw) * 0.5f, (height + bh) * 0.5f},
+                   uv0, {uv0.x + 1, uv0.y + 1}, IM_COL32(255, 255, 255, int(alpha * 255)));
+#else
       dl->AddImage(texture, {(width - bw) * 0.5f, (height - bh) * 0.5f}, {(width + bw) * 0.5f, (height + bh) * 0.5f},
                    {0, 0}, {1, 1}, IM_COL32(255, 255, 255, int(alpha * 255)));
+#endif
     }
   };
   if (fade < 1.0f) draw(picture_of(backdrop_from_), 1.0f);
