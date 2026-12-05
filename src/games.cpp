@@ -31,6 +31,7 @@
 #include "android/android_jni.h"
 #include "zip_extract.h"
 #include "game_settings.h"  // WriteGameSetting
+#include "hub_settings.h"   // the launcher's language
 #endif
 #include "updates.h"  // Offline
 
@@ -416,7 +417,14 @@ bool StartGame(const Found& game, std::string& error, void** process) {
   const fs::path config = game.exe.parent_path() / (UserDataName(game.exe) + ".toml");
   // The games' own menus a size larger than their Android default (Large, 1.15) on a handheld's screen: "Very
   // large", until the player picks a size in the game's menu or on its card.
-  if (!ReadIni(config).contains("menu_scale")) WriteGameSetting(config, "UI", "menu_scale", "float", "1.3");
+  const auto current = ReadIni(config);
+  if (!current.contains("menu_scale")) WriteGameSetting(config, "UI", "menu_scale", "float", "1.3");
+  // A game with no language set follows the device's language (a handheld is often set to English); the launcher's
+  // own language is the player's choice, so a game nobody set one for starts in that one (German or English,
+  // which every game has).
+  if (!current.contains("language")) {
+    WriteGameSetting(config, "Game", "language", "string", HubGerman(LoadHubSettings()) ? "german" : "english");
+  }
   if (!android::StartGame(key, game.exe.parent_path(), game.rom, user_data, config, rest, error)) return false;
   *process = AndroidGameHandle();
   return true;
