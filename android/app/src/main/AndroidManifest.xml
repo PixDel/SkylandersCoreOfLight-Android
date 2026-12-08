@@ -46,6 +46,7 @@
             android:name="de.pixdel.ssarecomp.SSAActivity"
             android:exported="false"
             android:process=":game"
+            android:taskAffinity="de.pixdel.coreoflight.game"
             android:screenOrientation="landscape"
             android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|fontScale|fontWeightAdjustment|colorMode|touchscreen|mcc|mnc|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true"
