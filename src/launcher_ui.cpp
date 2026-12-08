@@ -3593,6 +3593,15 @@ bool LauncherUi::DrawScreens(float width, float height) {
           TakeLanguageDisc(chosen);
         } else {
           setup_.AddDisc(chosen);
+#ifdef __ANDROID__
+          // An unpacked disc (".../Trap Team/rom") is remembered by the folder its game's folder is in, an ISO by
+          // its own folder: the next one is usually there.
+          std::error_code dir_ec;
+          const std::filesystem::path near = std::filesystem::is_directory(chosen, dir_ec)
+                                                 ? chosen.parent_path().parent_path()
+                                                 : chosen.parent_path();
+          WriteGameSetting(HubSettingsFile(), "Hub", "last_disc_dir", "string", PathUtf8(near));
+#endif
         }
       }
       return true;
@@ -3619,7 +3628,19 @@ bool LauncherUi::DrawScreens(float width, float height) {
     } else if (job.kind == SetupScreen::Job::Kind::kCancel) {
       import_.Cancel();
     } else if (job.kind == SetupScreen::Job::Kind::kPickDisc) {
+#ifdef __ANDROID__
+      // Where the last disc came from (kept across starts): the next game's disc is usually next to it.
+      const auto hub = ReadIni(HubSettingsFile());
+      const auto last = hub.find("last_disc_dir");
+      std::error_code last_ec;
+      if (last != hub.end() && !last->second.empty() && std::filesystem::is_directory(PathFromUtf8(last->second), last_ec)) {
+        browser_.Open(PathFromUtf8(last->second));
+      } else {
+        browser_.Open();
+      }
+#else
       browser_.Open();
+#endif
     } else if (job.kind == SetupScreen::Job::Kind::kPickFolder) {
       folder_for_data_ = false;
       folder_for_root_ = false;
@@ -4236,7 +4257,11 @@ bool LauncherUi::DrawScreens(float width, float height) {
   // A message (a game that didn't start, a disc that isn't set up): above the hints, where the
   // figure line is (the hints fill the row's width).
   if (!error_.empty() && ImGui::GetTime() < error_until_) {
-    Text(dl, regular_, 20 * u, {48 * u, height - 124 * u}, Rgba(240, 110, 110), error_.c_str(), width - 96 * u);
+    // Its bottom just above the bar, however many lines it wraps to (the bar is taller in
+    // handheld mode).
+    const float wrap = width - 96 * u;
+    const float th = regular_->CalcTextSizeA(20 * u, FLT_MAX, wrap, error_.c_str()).y;
+    Text(dl, regular_, 20 * u, {48 * u, bar_t - 12 * u - th}, Rgba(240, 110, 110), error_.c_str(), wrap);
   }
   // A new platinum trophy: a banner at the top, fading in and out.
   if (platinum_new_ >= 0 && size_t(platinum_new_) < AllGames().size() && ImGui::GetTime() < platinum_until_) {

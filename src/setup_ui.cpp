@@ -275,7 +275,7 @@ void SetupScreen::TakeSearchResults() {
     r.disc = d.disc;
     r.bytes = d.bytes;
     r.state = State::kFound;
-    r.chosen = true;
+    r.chosen = !single_game_;  // one game's card tapped: only that one (the others can be ticked with X)
     r.automatic = true;
   }
 }
