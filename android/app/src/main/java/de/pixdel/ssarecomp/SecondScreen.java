@@ -32,19 +32,21 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The portal on a second screen (the Ayn Thor's lower one), in the portal menu's look: the games as tabs, their
- * elements as the game's own symbols below, and the Skylanders of that game and element as pictures. A tap puts
- * one on the portal for player 1, as the portal menu's quick swap does; the one on the portal now is framed, and its
- * game and element are where the screen starts. The list and pictures come from the game (skylanders-portal
- * portal_menu.cpp "Second screen").
+ * The portal on a second screen (the Ayn Thor's lower one), as the game's portal menu (Start + Select) has it: its
+ * tabs (Recent, Favourites, one per game), a game tab's elements as the game's own symbols, and in each element
+ * its characters in the menu's order. A character with several versions (Eye-Brawl, Series 2, LightCore...) is one
+ * card; a tap shows its versions to pick from. A tap on a single version, or on a Recent entry, puts it on the
+ * portal for player 1, as the portal menu's quick swap does; what is on the portal now is framed. The list and
+ * pictures come from the game (skylanders-portal portal_menu.cpp "Second screen", SecondScreenLibrary).
  *
  * The window never takes the focus (FLAG_NOT_FOCUSABLE): a controller keeps playing the game on the main screen
- * while the second one is tapped. Off with second_screen_portal = false.
+ * while the second one is tapped. Off with second_screen_portal = false, also while the game runs
+ * (SSAActivity.setSecondScreen).
  */
 final class SecondScreen {
     private static final String TAG = "SSARecomp";
 
-    private static native String nativeSecondScreenFigures();
+    private static native String nativeSecondScreenLibrary();
     private static native String nativeSecondScreenOnPortal();
     private static native void nativeSwapToFigures(int[] figures);
     private static native int[] nativeFigurePicture(int id, int variant);
@@ -56,33 +58,68 @@ final class SecondScreen {
     private static final int PANEL_EDGE = Color.rgb(60, 80, 140);
     private static final int GOLD = Color.rgb(255, 214, 90);
     private static final int DIM = Color.rgb(170, 182, 220);
+    private static final int ON_FILL = Color.rgb(70, 60, 20);
     private static final String[] ELEMENT_ORDER = {"element:magic", "element:earth", "element:water", "element:fire",
             "element:tech", "element:undead", "element:life", "element:air", "element:light", "element:dark"};
 
-    private static final class Figure {
+    /** One figure (a swapper: its top with its own bottom). */
+    private static final class Version {
         int id, variant;
-        int bottomId = -1, bottomVariant;  // a swapper's own bottom half
-        String game, name, element, key;
-        Bitmap picture;
+        int bottomId = -1, bottomVariant;
+        String name, key;
     }
+
+    /** A character with its versions (the portal menu's card). */
+    private static final class Character {
+        String name, element;
+        int lead;  // the version its card shows: the tab's game's
+        final List<Version> versions = new ArrayList<>();
+        Version shown() { return versions.get(Math.min(lead, versions.size() - 1)); }
+    }
+
+    /** A Recent entry: the figures that went on together. */
+    private static final class Entry {
+        int[] figures;
+        String name;
+        final List<String> keys = new ArrayList<>();
+    }
+
+    private static final class Row {
+        String element;  // empty: the traps
+        final List<Character> characters = new ArrayList<>();
+    }
+
+    private static final class Tab {
+        String kind, title, game;
+        final List<Row> rows = new ArrayList<>();
+        final List<Entry> entries = new ArrayList<>();
+        boolean recent() { return "recent".equals(kind); }
+    }
+
+    private static final Object BACK = new Object();
 
     private final SSAActivity activity;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final DisplayManager displays;
     private Presentation presentation;
-    private final List<Figure> figures = new ArrayList<>();
-    private final List<Figure> shown = new ArrayList<>();
+    private final List<Tab> tabs = new ArrayList<>();
+    private final List<Object> shown = new ArrayList<>();  // the grid: Character, Version, Entry or BACK
+    private final Map<String, Bitmap> pictures = new HashMap<>();
+    private final Set<String> noPicture = new HashSet<>();
     private final Map<String, Bitmap> elementPictures = new HashMap<>();
     private final Set<String> onPortal = new HashSet<>();
-    private String game, element;
+    private int tab, row;
+    private Character open;  // the character whose versions are shown, or null
     private boolean placedOnce;  // the tabs followed the figure on the portal once
+    private boolean recentStale;  // Recent read again when it is shown next
     private Adapter adapter;
     private TextView status;
-    private LinearLayout gameTabs, elementTabs;
+    private LinearLayout tabBar, elementBar;
+    private HorizontalScrollView elementScroll;
     private boolean running;
     // Swappers: "combine" picks a top first (combineTop), then another swapper's bottom.
     private boolean combine;
-    private Figure combineTop;
+    private Version combineTop;
     private TextView combineButton;
 
     private final DisplayManager.DisplayListener listener = new DisplayManager.DisplayListener() {
@@ -164,7 +201,8 @@ final class SecondScreen {
             status.setTextColor(DIM);
             status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             status.setGravity(Gravity.END);
-            status.setText(activity.getString(R.string.second_screen_waiting));
+            status.setText(activity.getString(tabs.isEmpty() ? R.string.second_screen_waiting
+                    : R.string.second_screen_title));
             header.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             combineButton = new TextView(c);
             combineButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -179,22 +217,21 @@ final class SecondScreen {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             combineParams.leftMargin = dp(8);
             header.addView(combineButton, combineParams);
-            updateCombine();
             root.addView(header);
 
-            HorizontalScrollView gameScroll = new HorizontalScrollView(c);
-            gameScroll.setHorizontalScrollBarEnabled(false);
-            gameTabs = new LinearLayout(c);
-            gameScroll.addView(gameTabs);
-            LinearLayout.LayoutParams gameParams = new LinearLayout.LayoutParams(
+            HorizontalScrollView tabScroll = new HorizontalScrollView(c);
+            tabScroll.setHorizontalScrollBarEnabled(false);
+            tabBar = new LinearLayout(c);
+            tabScroll.addView(tabBar);
+            LinearLayout.LayoutParams tabParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            gameParams.topMargin = dp(6);
-            root.addView(gameScroll, gameParams);
+            tabParams.topMargin = dp(6);
+            root.addView(tabScroll, tabParams);
 
-            HorizontalScrollView elementScroll = new HorizontalScrollView(c);
+            elementScroll = new HorizontalScrollView(c);
             elementScroll.setHorizontalScrollBarEnabled(false);
-            elementTabs = new LinearLayout(c);
-            elementScroll.addView(elementTabs);
+            elementBar = new LinearLayout(c);
+            elementScroll.addView(elementBar);
             LinearLayout.LayoutParams elementParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             elementParams.topMargin = dp(6);
@@ -211,7 +248,7 @@ final class SecondScreen {
             adapter = new Adapter(c);
             grid.setAdapter(adapter);
             grid.setOnItemClickListener((parent, view, position, id) -> {
-                tapped(shown.get(position));
+                if (position < shown.size()) tapped(shown.get(position));
             });
             LinearLayout.LayoutParams gridParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
@@ -220,7 +257,8 @@ final class SecondScreen {
 
             presentation.setContentView(root);
             presentation.show();
-            if (!figures.isEmpty()) rebuildTabs();
+            updateCombine();
+            rebuild();
             Log.i(TAG, "second screen: portal on display " + display.getDisplayId() + " (" + display.getName() + ")");
         } catch (RuntimeException e) {
             Log.w(TAG, "second screen: could not show the portal", e);
@@ -228,38 +266,71 @@ final class SecondScreen {
         }
     }
 
-    private void tapped(Figure f) {
-        int[] put;
-        if (combine && f.bottomId >= 0) {
+    private void put(int[] figures, String name) {
+        Log.i(TAG, "second screen: " + name);
+        try {
+            nativeSwapToFigures(figures);
+        } catch (UnsatisfiedLinkError e) {
+            Log.w(TAG, "second screen: the game isn't loaded yet");
+        }
+        recentStale = true;
+    }
+
+    private void tapped(Object item) {
+        if (item == BACK) {
+            open = null;
+            rebuild();
+            return;
+        }
+        if (item instanceof Entry) {
+            Entry e = (Entry) item;
+            put(e.figures, e.name);
+            return;
+        }
+        if (item instanceof Character) {
+            Character ch = (Character) item;
+            if (ch.versions.size() > 1) {
+                open = ch;  // its versions to pick from
+                rebuild();
+                return;
+            }
+            item = ch.versions.get(0);
+        }
+        Version v = (Version) item;
+        if (combine && v.bottomId >= 0) {
             if (combineTop == null) {
-                combineTop = f;  // the top; the bottom comes with the next tap
+                combineTop = v;  // the top; the bottom comes with the next tap
                 updateCombine();
                 if (adapter != null) adapter.notifyDataSetChanged();
                 return;
             }
-            put = new int[] {combineTop.id, combineTop.variant, f.bottomId, f.bottomVariant};
-            Log.i(TAG, "second screen: " + combineTop.name + " top, " + f.name + " bottom");
+            put(new int[] {combineTop.id, combineTop.variant, v.bottomId, v.bottomVariant},
+                    combineTop.name + " top, " + v.name + " bottom");
             combineTop = null;
             updateCombine();
-        } else if (f.bottomId >= 0) {
-            put = new int[] {f.id, f.variant, f.bottomId, f.bottomVariant};
-            Log.i(TAG, "second screen: " + f.name);
+        } else if (v.bottomId >= 0) {
+            put(new int[] {v.id, v.variant, v.bottomId, v.bottomVariant}, v.name);
         } else {
-            put = new int[] {f.id, f.variant};
-            Log.i(TAG, "second screen: " + f.name);
+            put(new int[] {v.id, v.variant}, v.name);
         }
-        try {
-            nativeSwapToFigures(put);
-        } catch (UnsatisfiedLinkError e) {
-            Log.w(TAG, "second screen: the game isn't loaded yet");
+        if (open != null && !combine) {
+            open = null;  // picked: back to the characters
+            rebuild();
+        } else if (adapter != null) {
+            adapter.notifyDataSetChanged();
         }
-        if (adapter != null) adapter.notifyDataSetChanged();
     }
 
     private void updateCombine() {
         if (combineButton == null) return;
         boolean any = false;
-        for (Figure f : figures) any |= f.bottomId >= 0;
+        for (Tab t : tabs) {
+            for (Row r : t.rows) {
+                for (Character ch : r.characters) {
+                    for (Version v : ch.versions) any |= v.bottomId >= 0;
+                }
+            }
+        }
         combineButton.setVisibility(any ? View.VISIBLE : View.GONE);
         if (status != null) status.setVisibility(combine ? View.INVISIBLE : View.VISIBLE);  // room for the button's text
         combineButton.setText(!combine ? activity.getString(R.string.second_screen_combine)
@@ -278,8 +349,9 @@ final class SecondScreen {
         presentation = null;
         adapter = null;
         status = null;
-        gameTabs = null;
-        elementTabs = null;
+        tabBar = null;
+        elementBar = null;
+        elementScroll = null;
         combineButton = null;
     }
 
@@ -288,7 +360,7 @@ final class SecondScreen {
         @Override public void run() {
             if (!running) return;
             try {
-                if (figures.isEmpty()) loadFigures();
+                if (tabs.isEmpty()) load();
                 else loadPictures();
                 Set<String> now = new HashSet<>();
                 for (String key : nativeSecondScreenOnPortal().trim().split(" ")) {
@@ -297,7 +369,9 @@ final class SecondScreen {
                 if (!now.equals(onPortal)) {
                     onPortal.clear();
                     onPortal.addAll(now);
+                    recentStale = true;
                     followPortal();
+                    if (current() != null && current().recent()) reloadRecent();
                     if (adapter != null) adapter.notifyDataSetChanged();
                 }
             } catch (UnsatisfiedLinkError ignored) {
@@ -307,121 +381,265 @@ final class SecondScreen {
         }
     };
 
-    private void loadFigures() {
-        String text = nativeSecondScreenFigures();
-        List<Figure> list = new ArrayList<>();
-        for (String line : text.split("\n")) {
-            String[] parts = line.split("\t", -1);
-            if (parts.length < 5) continue;
-            Figure f = new Figure();
-            try {
-                f.id = Integer.parseInt(parts[0]);
-                f.variant = Integer.parseInt(parts[1]);
-            } catch (NumberFormatException e) {
-                continue;
-            }
-            f.game = parts[2];
-            f.name = parts[3];
-            f.element = parts[4];
-            if (parts.length >= 6 && parts[5].contains(":")) {
-                try {
-                    String[] b = parts[5].split(":");
-                    f.bottomId = Integer.parseInt(b[0]);
-                    f.bottomVariant = Integer.parseInt(b[1]);
-                } catch (NumberFormatException ignored) {
-                }
-            }
-            f.key = f.id + "-" + f.variant;
-            list.add(f);
+    private static int number(String s) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            return -1;
         }
-        if (list.isEmpty()) return;
-        figures.addAll(list);
-        game = figures.get(0).game;
-        element = null;
+    }
+
+    private static List<Tab> parse(String text) {
+        List<Tab> out = new ArrayList<>();
+        Tab t = null;
+        Row r = null;
+        Character ch = null;
+        for (String line : text.split("\n")) {
+            String[] p = line.split("\t", -1);
+            if (p.length < 2) continue;
+            switch (p[0]) {
+                case "T":
+                    if (p.length < 4) break;
+                    t = new Tab();
+                    t.kind = p[1];
+                    t.title = p[2];
+                    t.game = p[3];
+                    out.add(t);
+                    r = null;
+                    ch = null;
+                    break;
+                case "R":
+                    if (t == null) break;
+                    r = new Row();
+                    r.element = p[1];
+                    t.rows.add(r);
+                    ch = null;
+                    break;
+                case "C":
+                    if (r == null || p.length < 5) break;
+                    ch = new Character();
+                    ch.name = p[1];
+                    ch.element = p[2];
+                    ch.lead = Math.max(0, number(p[3]));
+                    r.characters.add(ch);
+                    break;
+                case "V": {
+                    if (ch == null || p.length < 5) break;
+                    Version v = new Version();
+                    v.id = number(p[1]);
+                    v.variant = number(p[2]);
+                    if (v.id < 0 || v.variant < 0) break;
+                    if (p[3].contains(":")) {
+                        String[] b = p[3].split(":");
+                        v.bottomId = number(b[0]);
+                        v.bottomVariant = number(b[1]);
+                        if (v.bottomId < 0 || v.bottomVariant < 0) v.bottomId = -1;
+                    }
+                    v.name = p[4];
+                    v.key = v.id + "-" + v.variant;
+                    ch.versions.add(v);
+                    break;
+                }
+                case "E": {
+                    if (t == null || p.length < 3) break;
+                    Entry e = new Entry();
+                    String[] figures = p[1].split(",");
+                    e.figures = new int[figures.length * 2];
+                    boolean ok = figures.length > 0;
+                    for (int i = 0; i < figures.length && ok; ++i) {
+                        String[] f = figures[i].split(":");
+                        ok = f.length == 2;
+                        if (!ok) break;
+                        e.figures[i * 2] = number(f[0]);
+                        e.figures[i * 2 + 1] = number(f[1]);
+                        ok = e.figures[i * 2] >= 0 && e.figures[i * 2 + 1] >= 0;
+                        e.keys.add(f[0] + "-" + f[1]);
+                    }
+                    if (!ok) break;
+                    e.name = p[2];
+                    t.entries.add(e);
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        // Characters without versions (none listed) go.
+        for (Tab tab : out) {
+            for (Row row : tab.rows) row.characters.removeIf(c -> c.versions.isEmpty());
+            tab.rows.removeIf(row -> row.characters.isEmpty());
+        }
+        return out;
+    }
+
+    private Tab current() {
+        return tab >= 0 && tab < tabs.size() ? tabs.get(tab) : null;
+    }
+
+    private void load() {
+        List<Tab> list = parse(nativeSecondScreenLibrary());
+        boolean any = false;
+        for (Tab t : list) any |= !t.rows.isEmpty();
+        if (!any) return;  // the game isn't that far yet
+        tabs.clear();
+        tabs.addAll(list);
+        // Start on the running game's tab (the last game tab: the earlier games come first, as in the portal menu);
+        // followPortal moves to the figure on the portal.
+        tab = 0;
+        for (int i = 0; i < tabs.size(); ++i) {
+            if ("game".equals(tabs.get(i).kind)) tab = i;
+        }
+        row = 0;
+        recentStale = false;
         if (status != null) status.setText(activity.getString(R.string.second_screen_title));
-        rebuildTabs();
+        followPortal();
         updateCombine();
-        Log.i(TAG, "second screen: " + list.size() + " Skylanders");
+        rebuild();
+        int count = 0;
+        for (Tab t : tabs) for (Row r : t.rows) count += r.characters.size();
+        Log.i(TAG, "second screen: " + tabs.size() + " tabs, " + count + " cards");
+    }
+
+    // Recent (and the favourites) as the game has them now, the shown tab kept.
+    private void reloadRecent() {
+        if (!recentStale) return;
+        recentStale = false;
+        List<Tab> list = parse(nativeSecondScreenLibrary());
+        if (list.isEmpty()) return;
+        Tab was = current();
+        String kind = was != null ? was.kind : null, game = was != null ? was.game : null;
+        tabs.clear();
+        tabs.addAll(list);
+        tab = 0;
+        for (int i = 0; i < tabs.size(); ++i) {
+            if (tabs.get(i).kind.equals(kind) && tabs.get(i).game.equals(game)) {
+                tab = i;
+                break;
+            }
+        }
+        rebuild();
     }
 
     // The tabs follow the figure on the portal the first time it is known (where the player starts).
     private void followPortal() {
-        if (placedOnce) return;
-        for (Figure f : figures) {
-            if (onPortal.contains(f.key)) {
-                placedOnce = true;
-                game = f.game;
-                element = f.element;
-                rebuildTabs();
-                return;
+        if (placedOnce || tabs.isEmpty() || onPortal.isEmpty()) return;
+        for (int t = 0; t < tabs.size(); ++t) {
+            if (!"game".equals(tabs.get(t).kind)) continue;
+            List<Row> rows = tabs.get(t).rows;
+            for (int r = 0; r < rows.size(); ++r) {
+                for (Character ch : rows.get(r).characters) {
+                    for (Version v : ch.versions) {
+                        if (onPortal.contains(v.key)) {
+                            placedOnce = true;
+                            tab = t;
+                            row = r;
+                            open = null;
+                            rebuild();
+                            return;
+                        }
+                    }
+                }
             }
         }
     }
 
-    private List<String> games() {
-        List<String> out = new ArrayList<>();
-        for (Figure f : figures) if (!out.contains(f.game)) out.add(f.game);
-        return out;
-    }
-
-    private List<String> elements(String inGame) {
-        Set<String> present = new HashSet<>();
-        for (Figure f : figures) if (f.game.equals(inGame)) present.add(f.element);
-        List<String> out = new ArrayList<>();
-        for (String e : ELEMENT_ORDER) if (present.contains(e)) out.add(e);
-        for (String e : present) if (!out.contains(e)) out.add(e);
-        return out;
-    }
-
-    private void rebuildTabs() {
-        if (gameTabs == null || elementTabs == null) return;
-        Context c = gameTabs.getContext();
-        List<String> games = games();
-        if (game == null || !games.contains(game)) game = games.isEmpty() ? null : games.get(0);
-        gameTabs.removeAllViews();
-        if (games.size() > 1) {
-            for (String g : games) {
-                TextView tab = new TextView(c);
-                tab.setText(g.equals("Traps") ? activity.getString(R.string.second_screen_traps) : g);
-                boolean on = g.equals(game);
-                tab.setTextColor(on ? Color.rgb(30, 24, 8) : Color.WHITE);
-                tab.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-                tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-                tab.setPadding(dp(16), dp(8), dp(16), dp(8));
-                tab.setBackground(rounded(on ? GOLD : PANEL, on ? GOLD : PANEL_EDGE, 20, 1));
-                tab.setOnClickListener(v -> {
-                    game = g;
-                    element = null;
-                    rebuildTabs();
-                });
-                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                p.rightMargin = dp(8);
-                gameTabs.addView(tab, p);
-            }
+    private boolean isOn(Object item) {
+        if (item instanceof Version) return onPortal.contains(((Version) item).key) || item == combineTop;
+        if (item instanceof Character) {
+            for (Version v : ((Character) item).versions) if (isOn(v)) return true;
+            return false;
         }
-        List<String> elements = elements(game);
-        if (element == null || !elements.contains(element)) element = elements.isEmpty() ? null : elements.get(0);
-        elementTabs.removeAllViews();
-        for (String e : elements) {
-            ImageView icon = new ImageView(c);
-            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            icon.setPadding(dp(6), dp(6), dp(6), dp(6));
-            Bitmap picture = elementPictures.get(e);
-            if (picture != null) icon.setImageBitmap(picture);
-            boolean on = e.equals(element);
-            icon.setBackground(rounded(on ? Color.rgb(70, 60, 20) : PANEL, on ? GOLD : PANEL_EDGE, 30, on ? 3 : 1));
-            icon.setOnClickListener(v -> {
-                element = e;
-                rebuildTabs();
+        if (item instanceof Entry) {
+            List<String> keys = ((Entry) item).keys;
+            if (keys.isEmpty()) return false;
+            for (String k : keys) if (!onPortal.contains(k)) return false;
+            return true;
+        }
+        return false;
+    }
+
+    private TextView pill(Context c, String text, boolean on) {
+        TextView v = new TextView(c);
+        v.setText(text);
+        v.setTextColor(on ? Color.rgb(30, 24, 8) : Color.WHITE);
+        v.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(16), dp(8), dp(16), dp(8));
+        v.setBackground(rounded(on ? GOLD : PANEL, on ? GOLD : PANEL_EDGE, 20, 1));
+        return v;
+    }
+
+    private void rebuild() {
+        if (tabBar == null || elementBar == null) return;
+        Context c = tabBar.getContext();
+        if (tab >= tabs.size()) tab = 0;
+        tabBar.removeAllViews();
+        for (int i = 0; i < tabs.size(); ++i) {
+            Tab t = tabs.get(i);
+            final int index = i;
+            TextView v = pill(c, t.title, i == tab);
+            v.setOnClickListener(x -> {
+                if (tab == index && open == null) return;
+                tab = index;
+                row = 0;
+                open = null;
+                if (tabs.get(index).recent()) reloadRecent();
+                rebuild();
             });
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(58), dp(58));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             p.rightMargin = dp(8);
-            elementTabs.addView(icon, p);
+            tabBar.addView(v, p);
         }
+        Tab t = current();
+        elementBar.removeAllViews();
         shown.clear();
-        for (Figure f : figures) {
-            if (f.game.equals(game) && f.element.equals(element)) shown.add(f);
+        if (t == null) {
+            if (adapter != null) adapter.notifyDataSetChanged();
+            return;
+        }
+        if (row >= t.rows.size()) row = 0;
+        elementScroll.setVisibility(t.recent() ? View.GONE : View.VISIBLE);
+        for (int i = 0; i < t.rows.size(); ++i) {
+            String e = t.rows.get(i).element;
+            final int index = i;
+            boolean on = i == row;
+            View v;
+            if (e.isEmpty()) {
+                v = pill(c, activity.getString(R.string.second_screen_traps), on);
+            } else {
+                ImageView icon = new ImageView(c);
+                icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                icon.setPadding(dp(6), dp(6), dp(6), dp(6));
+                Bitmap picture = elementPictures.get(e);
+                if (picture != null) icon.setImageBitmap(picture);
+                icon.setBackground(rounded(on ? ON_FILL : PANEL, on ? GOLD : PANEL_EDGE, 30, on ? 3 : 1));
+                v = icon;
+            }
+            v.setOnClickListener(x -> {
+                row = index;
+                open = null;
+                rebuild();
+            });
+            LinearLayout.LayoutParams p = e.isEmpty()
+                    ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(58))
+                    : new LinearLayout.LayoutParams(dp(58), dp(58));
+            p.rightMargin = dp(8);
+            elementBar.addView(v, p);
+        }
+        if (t.recent()) {
+            shown.addAll(t.entries);
+        } else if (open != null) {
+            shown.add(BACK);
+            shown.addAll(open.versions);
+        } else if (!t.rows.isEmpty()) {
+            shown.addAll(t.rows.get(row).characters);
+        }
+        if (status != null && !tabs.isEmpty()) {
+            status.setText(t.recent() && t.entries.isEmpty()
+                    ? activity.getString(R.string.second_screen_nothing_recent)
+                    : open != null ? open.name : activity.getString(R.string.second_screen_title));
         }
         if (adapter != null) adapter.notifyDataSetChanged();
     }
@@ -432,6 +650,14 @@ final class SecondScreen {
         if (w <= 0 || h <= 0 || data.length < 2 + w * h) return null;
         Bitmap full = Bitmap.createBitmap(data, 2, w, w, h, Bitmap.Config.ARGB_8888);
         return w > maxSize ? Bitmap.createScaledBitmap(full, maxSize, Math.max(1, maxSize * h / w), true) : full;
+    }
+
+    /** The picture an item shows: a character its tab's version, an entry its first figure. */
+    private static String pictureKey(Object item) {
+        if (item instanceof Version) return ((Version) item).key;
+        if (item instanceof Character) return ((Character) item).shown().key;
+        if (item instanceof Entry && !((Entry) item).keys.isEmpty()) return ((Entry) item).keys.get(0);
+        return null;
     }
 
     // The pictures from the game, the shown ones first, a few each second (the game loads them in the background).
@@ -447,18 +673,32 @@ final class SecondScreen {
                 changed = true;
             }
         }
-        if (changed) rebuildTabs();
-        List<Figure> order = new ArrayList<>(shown);
-        for (Figure f : figures) if (!order.contains(f)) order.add(f);
-        boolean pictures = false;
-        asked = 0;
-        for (Figure f : order) {
-            if (f.picture != null) continue;
-            if (++asked > 8) break;
-            f.picture = toBitmap(nativeFigurePicture(f.id, f.variant), dp(100) * 2);
-            pictures |= f.picture != null;
+        if (changed) rebuild();
+        List<String> order = new ArrayList<>();
+        for (Object item : shown) {
+            String k = pictureKey(item);
+            if (k != null && !order.contains(k)) order.add(k);
         }
-        if (pictures && adapter != null) adapter.notifyDataSetChanged();
+        Tab t = current();
+        if (t != null) {
+            for (Row r : t.rows) for (Character ch : r.characters) {
+                String k = ch.shown().key;
+                if (!order.contains(k)) order.add(k);
+            }
+        }
+        boolean got = false;
+        asked = 0;
+        for (String k : order) {
+            if (pictures.containsKey(k) || noPicture.contains(k)) continue;
+            if (++asked > 8) break;
+            String[] p = k.split("-");
+            Bitmap b = toBitmap(nativeFigurePicture(number(p[0]), number(p[1])), dp(100) * 2);
+            if (b != null) {
+                pictures.put(k, b);
+                got = true;
+            }
+        }
+        if (got && adapter != null) adapter.notifyDataSetChanged();
     }
 
     private final class Adapter extends BaseAdapter {
@@ -473,7 +713,7 @@ final class SecondScreen {
         @Override public View getView(int position, View convert, ViewGroup parent) {
             LinearLayout cell = convert instanceof LinearLayout ? (LinearLayout) convert : null;
             ImageView image;
-            TextView name;
+            TextView name, count;
             if (cell == null) {
                 cell = new LinearLayout(context);
                 cell.setOrientation(LinearLayout.VERTICAL);
@@ -483,20 +723,45 @@ final class SecondScreen {
                 image.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 cell.addView(image, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100)));
                 name = new TextView(context);
-                name.setTextColor(Color.WHITE);
                 name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
                 name.setGravity(Gravity.CENTER);
                 name.setMaxLines(2);
                 cell.addView(name);
+                count = new TextView(context);
+                count.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                count.setGravity(Gravity.CENTER);
+                count.setTextColor(DIM);
+                cell.addView(count);
             } else {
                 image = (ImageView) cell.getChildAt(0);
                 name = (TextView) cell.getChildAt(1);
+                count = (TextView) cell.getChildAt(2);
             }
-            Figure f = shown.get(position);
-            image.setImageBitmap(f.picture);
-            name.setText(f.name);
-            boolean on = onPortal.contains(f.key) || f == combineTop;
-            cell.setBackground(rounded(on ? Color.rgb(70, 60, 20) : PANEL, on ? GOLD : PANEL_EDGE, 12, on ? 3 : 1));
+            Object item = shown.get(position);
+            count.setVisibility(View.GONE);
+            if (item == BACK) {
+                image.setImageBitmap(null);
+                name.setText("← " + activity.getString(R.string.second_screen_back));
+                name.setTextColor(Color.WHITE);
+                cell.setBackground(rounded(PANEL, PANEL_EDGE, 12, 1));
+                return cell;
+            }
+            String k = pictureKey(item);
+            image.setImageBitmap(k != null ? pictures.get(k) : null);
+            if (item instanceof Character) {
+                Character ch = (Character) item;
+                name.setText(ch.versions.size() > 1 ? ch.name : ch.versions.get(0).name);
+                if (ch.versions.size() > 1) {
+                    count.setText(activity.getString(R.string.second_screen_versions, ch.versions.size()));
+                    count.setVisibility(View.VISIBLE);
+                }
+            } else if (item instanceof Version) {
+                name.setText(((Version) item).name);
+            } else if (item instanceof Entry) {
+                name.setText(((Entry) item).name);
+            }
+            boolean on = isOn(item);
+            cell.setBackground(rounded(on ? ON_FILL : PANEL, on ? GOLD : PANEL_EDGE, 12, on ? 3 : 1));
             name.setTextColor(on ? GOLD : Color.WHITE);
             return cell;
         }

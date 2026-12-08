@@ -252,6 +252,14 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   // then, or if that fails, the package's schema from the PC build.
   const fs::path config = exe.parent_path() / (UserDataName(exe) + ".toml");
   fs::path schema = exe.parent_path() / "settings_schema.android.json";
+  // Written by an older build of the game (an update since): its settings may have changed, so it is written anew.
+  {
+    const auto written = fs::last_write_time(schema, ec);
+    std::error_code lib_ec;
+    const auto lib = fs::last_write_time(exe.parent_path() / "libmain.so", lib_ec);
+    if (!ec && !lib_ec && lib > written) fs::remove(schema, ec);
+    ec.clear();
+  }
   if (!fs::is_regular_file(schema, ec)) {
     std::string error;
     if (android::StartGame(key, exe.parent_path(), workdir / "rom", SkylandersDir() / GameFolderName(exe), config,

@@ -52,14 +52,34 @@ public class SSAActivity extends SDLActivity {
     // The portal on a second screen (the Ayn Thor's lower one), SecondScreen.java.
     private SecondScreen secondScreen;
 
+    private boolean resumed;
+
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         if (secondScreen != null) secondScreen.start();
+    }
+
+    /**
+     * The game's settings menu turned second_screen_portal on or off (skylanders-portal portal_menu.cpp): the portal
+     * comes up on the second screen, or lets go of it so another app can use it. Any thread.
+     */
+    public void setSecondScreen(boolean on) {
+        runOnUiThread(() -> {
+            if (on && secondScreen == null) {
+                secondScreen = new SecondScreen(this);
+                if (resumed) secondScreen.start();
+            } else if (!on && secondScreen != null) {
+                secondScreen.stop();
+                secondScreen = null;
+            }
+        });
     }
 
     @Override
     protected void onPause() {
+        resumed = false;
         if (secondScreen != null) secondScreen.stop();
         super.onPause();
     }

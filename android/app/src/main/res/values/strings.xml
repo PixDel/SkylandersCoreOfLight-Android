@@ -10,4 +10,7 @@
     <string name="second_screen_combine_top">Pick the top half</string>
     <string name="second_screen_combine_bottom">%1$s top: pick the bottom half</string>
     <string name="second_screen_traps">Traps</string>
+    <string name="second_screen_back">Back</string>
+    <string name="second_screen_versions">%1$d versions</string>
+    <string name="second_screen_nothing_recent">Nothing played yet</string>
 </resources>

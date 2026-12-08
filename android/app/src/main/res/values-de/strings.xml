@@ -9,4 +9,7 @@
     <string name="second_screen_combine_top">Oberteil wählen</string>
     <string name="second_screen_combine_bottom">Oberteil %1$s: Unterteil wählen</string>
     <string name="second_screen_traps">Fallen</string>
+    <string name="second_screen_back">Zurück</string>
+    <string name="second_screen_versions">%1$d Versionen</string>
+    <string name="second_screen_nothing_recent">Noch nichts gespielt</string>
 </resources>
