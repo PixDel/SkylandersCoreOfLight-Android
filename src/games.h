@@ -175,6 +175,9 @@ std::filesystem::path RememberedDiscCopy(const Game& game);
 void RememberDiscCopy(const Game& game, const std::filesystem::path& rom);
 // A removed game's settings file, put back when it is installed again.
 std::filesystem::path KeptSettingsFile(const Game& game);
+// The install folder chosen in the setup (one line, UTF-8), in the app's own storage: gone with the app, so a
+// reinstall asks for the folder again (and finds the data kept there).
+std::filesystem::path InstallRootFile();
 #endif
 // Removes an installed game: its code and the disc copy Core of Light made (rom), nothing else. Its saves, its
 // settings and every figure stay, so a game installed again (or another one) goes on with the same Skylanders (Core

@@ -262,6 +262,8 @@ class LauncherUi {
   // (folder_for_data_), from the setup's welcome page or the settings' "Spieldaten-Ordner", moved
   // in the background; then the old folders offered for deleting (DrawOldData).
   bool folder_for_data_ = false;
+  bool folder_for_root_ = false;  // Android: the setup's install folder (SetupScreen::UseInstallRoot)
+  void ApplyInstallRoot(const std::filesystem::path& root);
   // Imaginators figures from a folder (#34): picked in the same browser (FileBrowser::for_figures),
   // from the settings' "Imaginators-Figuren importieren"; what came in shows as a toast.
   FigureImport figure_import_;
@@ -322,6 +324,9 @@ class LauncherUi {
   // "Check game files" found something (#41): set the game's disc up again? Its text, or empty.
   bool DrawReimportQuestion(float width, float height);
   std::string ask_reimport_;
+  // "Remove game" (Android): which game the question is for, -1 none; its saves kept unless the player says so.
+  bool DrawRemoveQuestion(float width, float height);
+  int ask_remove_ = -1;
   bool repair_disc_ = false;  // the next disc chosen is written again (DiscImport repair)
   DataTransfer data_transfer_;
   bool ask_import_settings_ = false;

@@ -810,6 +810,8 @@ void RememberDiscCopy(const Game& game, const fs::path& rom) {
 fs::path KeptSettingsFile(const Game& game) {
   return android::FilesDir() / "kept_settings" / (UserDataName(fs::path(game.exe)) + ".toml");
 }
+
+fs::path InstallRootFile() { return android::FilesDir() / "install_root.txt"; }
 #endif
 
 bool RemoveGame(size_t game, const Found& found, std::string& error, bool german) {

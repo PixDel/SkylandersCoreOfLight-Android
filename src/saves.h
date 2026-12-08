@@ -54,5 +54,8 @@ int AutoBackup(const Profile& p, const Game& game, const std::filesystem::path& 
 std::string LastSaveError();
 // Where the launcher's copies of the profile's saves of the game are.
 std::filesystem::path BackupsDir(const Profile& p, const Game& game);
+// The game's saves of every profile gone for good: the save folder, the game's own previous copies and the
+// launcher's backups. Achievements, play time and the figures stay. How many profiles had saves deleted.
+int DeleteSaves(const Game& game, const std::filesystem::path& exe, bool german);
 
 }  // namespace coreoflight

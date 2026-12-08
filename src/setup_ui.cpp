@@ -127,6 +127,7 @@ void SetupScreen::Init(ImFont* regular, ImFont* bold, bool german) {
 
 void SetupScreen::Open() {
   open_ = true;
+  single_game_ = false;
   page_ = Page::kWelcome;
   selected_ = 0;
   rows_.assign(AllGames().size(), Row{});
@@ -137,6 +138,29 @@ void SetupScreen::Open() {
   stopping_ = false;
   job_ = {};
   FindGameFolders();
+#ifdef __ANDROID__
+  // One folder for everything (the owner, 2026-12-08): the microSD card's first, where the discs' 8 GB each fit.
+  roots_.clear();
+  if (const fs::path sd = android::SdCard(); !sd.empty()) roots_.push_back(sd / "CoreOfLight");
+  roots_.push_back(android::SharedStorage() / "CoreOfLight");
+  root_ = 0;
+  if (GamesFolderChosen()) UseInstallRoot(GamesFolder().parent_path());
+#endif
+}
+
+void SetupScreen::OpenForGame(size_t game) {
+  Open();
+  single_game_ = true;
+  page_ = Page::kDiscs;
+  selected_ = int(game);
+  pick_for_ = int(game);
+  job_ = {Job::Kind::kPickDisc, game, {}};
+}
+
+void SetupScreen::UseInstallRoot(const std::filesystem::path& dir) {
+  auto it = std::find(roots_.begin(), roots_.end(), dir);
+  if (it == roots_.end()) it = roots_.insert(roots_.end(), dir);
+  root_ = int(it - roots_.begin());
 }
 
 void SetupScreen::FindGameFolders() {
@@ -323,11 +347,13 @@ void SetupScreen::DrawWelcome(float width, float height) {
 #ifdef __ANDROID__
   Text(dl, regular_, 24 * u, {left, 150 * u}, kWhite,
        german_ ? "Hier spielst du Spyro's Adventure, Giants, Swap Force und Trap Team auf deinem Android-Ger\xC3\xA4t. "
-                 "Die Einrichtung dauert nur einen Moment: Core of Light sucht deine Discs (ISO-Dateien oder "
-                 "entpackte Ordner), zeigt, wie viel Platz sie brauchen, und installiert die Spiele dazu."
-               : "Here you play Spyro's Adventure, Giants, Swap Force and Trap Team on your Android device. Setting "
-                 "up takes a moment: Core of Light looks for your discs (ISO files or unpacked folders), shows the "
-                 "room they need and installs the games for them.",
+                 "W\xC3\xA4hle zuerst den Ordner, in dem Core of Light alles ablegt: die Spiele mit ihren Discs "
+                 "(je etwa 8 GB), deine Spielst\xC3\xA4nde, Figuren und Einstellungen. Die microSD-Karte hat meist "
+                 "den meisten Platz. Danach installierst du die Spiele, die du willst, aus deinen Discs."
+               : "Here you play Spyro's Adventure, Giants, Swap Force and Trap Team on your Android device. First "
+                 "choose the folder where Core of Light keeps everything: the games with their discs (about 8 GB "
+                 "each), your saves, figures and settings. The microSD card usually has the most room. Then you "
+                 "install the games you want from your discs.",
        left + wrap);
 #else
   Text(dl, regular_, 24 * u, {left, 150 * u}, kWhite,
@@ -353,6 +379,26 @@ void SetupScreen::DrawWelcome(float width, float height) {
   // Documents\Skylanders unless another is picked here (A: the folder browser).
   {
     const float dy = y + 70 * u;
+#ifdef __ANDROID__
+    // The install folder: left / right among the suggestions, A any folder.
+    Text(dl, bold_, 24 * u, {left, dy + 9 * u}, kWhite, german_ ? "Installationsordner" : "Install folder");
+    const fs::path root = roots_.empty() ? fs::path() : roots_[size_t(root_)];
+    const bool sd = !android::SdCard().empty() && Utf8(root).starts_with(Utf8(android::SdCard()));
+    std::string where = (sd ? (german_ ? "microSD: " : "microSD: ") : (german_ ? "Ger\xC3\xA4t: " : "Device: ")) + Utf8(root);
+    if (const std::optional<uint64_t> free = FreeBytes(root)) {
+      where += "  \xC2\xB7  " + Gigabytes(*free, german_) + (german_ ? " frei" : " free");
+    }
+    const float w = std::min(width - bx - left, 760 * u);
+    const bool arrows = selected_ == 1 && roots_.size() > 1;
+    Button(dl, bold_, u, bx, dy, w,
+           (arrows ? "<  " : "") + FitStart(bold_, 22 * u, where, w - 96 * u) + (arrows ? "  >" : ""), selected_ == 1);
+    Text(dl, regular_, 18 * u, {bx, dy + 58 * u}, kDim,
+         german_ ? "Spiele, Discs, Spielst\xC3\xA4nde und Figuren  \xC2\xB7  links / rechts: Vorschl\xC3\xA4ge  \xC2\xB7  A: anderer Ordner"
+                 : "Games, discs, saves and figures  \xC2\xB7  left / right: suggestions  \xC2\xB7  A: another folder");
+    if (selected_ == 1 && roots_.size() > 1 && (Left() || Right())) {
+      root_ = (root_ + (Left() ? -1 : 1) + int(roots_.size())) % int(roots_.size());
+    }
+#else
     Text(dl, bold_, 24 * u, {left, dy + 9 * u}, kWhite, german_ ? "Spieldaten" : "Game data");
     std::string en, de;
     DataFolderLabels(en, de);
@@ -363,6 +409,7 @@ void SetupScreen::DrawWelcome(float width, float height) {
     Text(dl, regular_, 18 * u, {bx, dy + 58 * u}, kDim,
          german_ ? "Spielst\xC3\xA4nde, Erfolge und Figuren aller Spiele  \xC2\xB7  A: anderer Ordner"
                  : "Saves, achievements and figures of every game  \xC2\xB7  A: another folder");
+#endif
   }
   Button(dl, bold_, u, left, y + 180 * u, 380 * u, german_ ? "Weiter: Discs suchen" : "Next: find my discs",
          selected_ == 2);
@@ -372,19 +419,31 @@ void SetupScreen::DrawWelcome(float width, float height) {
     german_ = !german_;
     language_ = german_ ? "german" : "english";
   } else if (selected_ == 1 && Accept()) {
+#ifdef __ANDROID__
+    job_ = {Job::Kind::kPickInstallRoot, 0, {}};
+#else
     job_ = {Job::Kind::kPickDataFolder, 0, {}};
+#endif
   } else if (selected_ == 2 && Accept()) {
+#ifdef __ANDROID__
+    if (!roots_.empty()) job_ = {Job::Kind::kSetInstallRoot, 0, roots_[size_t(root_)]};
+#endif
     page_ = Page::kDiscs;
     selected_ = 0;
-  }
-  if (Back()) {
-    finished_ = true;
-    open_ = false;
   }
   float hx = 48 * u;
   const float hy = height - 52 * u;
   hx = Hint(dl, bold_, 22 * u, {hx, hy}, "A", Rgba(70, 160, 70), german_ ? "Weiter" : "Next");
+#ifdef __ANDROID__
+  // No skipping on Android: everything goes in the install folder, so it has to be chosen.
+  (void)hx;
+#else
+  if (Back()) {
+    finished_ = true;
+    open_ = false;
+  }
   Hint(dl, bold_, 22 * u, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "\xC3\x9C" "berspringen" : "Skip");
+#endif
 }
 
 void SetupScreen::DrawDiscs(float width, float height, const Launcher& launcher) {
@@ -568,8 +627,13 @@ void SetupScreen::DrawDiscs(float width, float height, const Launcher& launcher)
     nearby_ = false;
   }
   if (Back()) {
-    page_ = Page::kWelcome;
-    selected_ = 1;
+    if (single_game_) {
+      if (search_) search_->stop = true;
+      open_ = false;  // not finished_: the first-run setup isn't what this was
+    } else {
+      page_ = Page::kWelcome;
+      selected_ = 1;
+    }
   }
   float hx = 48 * u;
   const float hy = height - 52 * u;
@@ -578,7 +642,11 @@ void SetupScreen::DrawDiscs(float width, float height, const Launcher& launcher)
             : selected_ == n ? (german_ ? "Anderer Ordner" : "Another folder")
                              : go);
   hx = Hint(dl, bold_, 22 * u, {hx, hy}, "X", Rgba(60, 110, 220), german_ ? "An / aus" : "On / off");
+#ifdef __ANDROID__
+  hx = Hint(dl, bold_, 22 * u, {hx, hy}, "Y", Rgba(200, 170, 40), german_ ? "Ger\xC3\xA4t durchsuchen" : "Search the device");
+#else
   hx = Hint(dl, bold_, 22 * u, {hx, hy}, "Y", Rgba(200, 170, 40), german_ ? "Ganzen PC durchsuchen" : "Search the whole PC");
+#endif
   Hint(dl, bold_, 22 * u, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
 }
 

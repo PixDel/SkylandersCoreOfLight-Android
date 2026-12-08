@@ -5,6 +5,7 @@
 #include <fstream>
 
 #include "games.h"
+#include "hub_log.h"
 #include "platform.h"
 #include "profiles.h"
 
@@ -212,6 +213,23 @@ int AutoBackup(const Profile& p, const Game& game, const fs::path& exe, size_t k
     for (size_t i = keep; i < autos.size(); ++i) fs::remove_all(autos[i].folder, ec);
   }
   return made;
+}
+
+int DeleteSaves(const Game& game, const fs::path& exe, bool german) {
+  int profiles = 0;
+  for (const Profile& p : LoadProfiles(german)) {
+    bool any = false;
+    for (const fs::path& dir : {UserData(p, exe) / kProfileFolder, UserData(p, exe) / "save-backup", BackupsDir(p, game)}) {
+      std::error_code ec;
+      if (!fs::exists(dir, ec)) continue;
+      fs::remove_all(dir, ec);
+      any = true;
+      if (ec) HubWarn("remove: could not delete " + PathUtf8(dir) + ": " + ec.message());
+    }
+    if (any) ++profiles;
+  }
+  HubLog(std::string("removed: the saves of ") + game.key + " (" + std::to_string(profiles) + " profiles)");
+  return profiles;
 }
 
 }  // namespace coreoflight

@@ -347,13 +347,14 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   remove.cvar = "remove_game";
   remove.en = "Remove game";
   remove.de = "Spiel entfernen";
-  remove.help_en = "Removes this game from the device: its code and its disc copy. Its saves and all your "
-                   "Skylanders stay, so the next game (or this one installed again) goes on with them.";
-  remove.help_de = "Entfernt das Spiel vom Ger\xC3\xA4t: seinen Code und die Kopie der Disc. Spielst\xC3\xA4nde und "
-                   "alle Skylander bleiben, das n\xC3\xA4" "chste Spiel (oder dieses neu installiert) macht mit ihnen "
-                   "weiter.";
+  remove.help_en = "Removes this game from the device: its code and its disc copy, to make room for another "
+                   "game. All your Skylanders stay; whether its saves stay too is asked (yes unless you say "
+                   "otherwise).";
+  remove.help_de = "Entfernt das Spiel vom Ger\xC3\xA4t: seinen Code und die Kopie der Disc, das macht Platz f\xC3\xBCr "
+                   "ein anderes Spiel. Alle Skylander bleiben; ob auch die Spielst\xC3\xA4nde bleiben, wird gefragt "
+                   "(ja, wenn du nichts anderes w\xC3\xA4hlst).";
   remove.type = "action";
-  remove.options = {{"", "Remove (A twice)", "Entfernen (2x A)"}};
+  remove.options = {{"", "Remove", "Entfernen"}};
   if (!out->pages.empty()) out->pages.front().settings.push_back(std::move(remove));
 #endif
   return out;

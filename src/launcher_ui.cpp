@@ -377,7 +377,16 @@ void LauncherUi::Init(const std::filesystem::path& launcher_dir, ImFont* regular
   if (!Offline() && UpdateCheckDue()) StartUpdateCheck(false, "the last check is over six hours old");
   else AutoUpdateGames();  // updates the last check found and that weren't installed yet
   // The first-run setup: on a first start with no game there (a friend's PC, not a developer's).
-  if (!hub_.setup_done && std::none_of(found_.begin(), found_.end(), [](const Found& f) { return !f.exe.empty(); })) {
+  const bool no_game = std::none_of(found_.begin(), found_.end(), [](const Found& f) { return !f.exe.empty(); });
+#ifdef __ANDROID__
+  // Android: until this installation of the app has its install folder (InstallRootFile, gone with the app), the
+  // setup asks for it, even when the data of an earlier installation says it was done (a reinstall finds it again
+  // in the folder chosen then).
+  std::error_code root_ec;
+  if (no_game && !std::filesystem::is_regular_file(InstallRootFile(), root_ec)) setup_.Open();
+  else
+#endif
+  if (!hub_.setup_done && no_game) {
     setup_.Open();
   }
 }
@@ -784,6 +793,11 @@ void LauncherUi::Start(size_t index) {
       say("Ein Spiel wird gerade heruntergeladen", "A game is being downloaded");
       return;
     }
+#ifdef __ANDROID__
+    // Its disc first, then the game downloaded and installed and the disc set up, in one go (the setup's disc page).
+    if (!import_.running()) setup_.OpenForGame(index);
+    return;
+#endif
     if (index < setups_.size() && !setups_[index].empty()) {
       if (!BeginInstall(index, false)) say("Der Installer lie\xC3\x9F sich nicht starten", "Could not start the installer");
       return;
@@ -993,7 +1007,8 @@ void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool
         uv0.x = (1 - win_aspect / tile_aspect) * 0.5f;  // a taller window: the sides cut
         uv1.x = 1 - uv0.x;
       }
-      dl->AddImage(tile, win_a, win_b, uv0, uv1);
+      // A game that isn't installed (removed again, its pictures kept) is greyed out.
+      dl->AddImage(tile, win_a, win_b, uv0, uv1, installed ? Rgba(255, 255, 255) : Rgba(105, 108, 125));
     } else {
       // No picture yet (the game isn't set up): its colour fading into the card instead of a big year (the
       // owner, 2026-11-16: the big years looked ugly).
@@ -1200,7 +1215,11 @@ void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool
                      selected ? Rgba(150, 100, 20) : Rgba(26, 46, 96));
   }
   const DiscState disc_state = f.disc.load();
+#ifdef __ANDROID__
+  const bool can_install = !installed && !install_process_;  // A opens its disc page (Start)
+#else
   const bool can_install = !installed && !install_process_ && index < setups_.size() && !setups_[index].empty();
+#endif
   // Only for what the bar's Play doesn't say (#78: the concept's cards have no button): install it, or
   // add its disc.
   if (selected && !BeingUpdated(index) && (can_install || (installed && disc_state == DiscState::kMissing))) {
@@ -1386,6 +1405,7 @@ void LauncherUi::AskWiiu(bool superchargers) {
     return;
   }
   folder_for_data_ = false;
+  folder_for_root_ = false;
   folder_browser_.SetForData(false);
   folder_browser_.SetForWiiu(superchargers ? 1 : 2);
   folder_browser_.Open();
@@ -2354,6 +2374,81 @@ bool LauncherUi::DrawReimportQuestion(float width, float height) {
   return true;
 }
 
+// "Remove <game>?" (Android): A removes it and keeps the saves (the default), X removes the saves too, B keeps
+// the game. The figures always stay: the next game goes on with them.
+bool LauncherUi::DrawRemoveQuestion(float width, float height) {
+  const size_t index = size_t(ask_remove_);
+  if (index >= found_.size() || found_[index].exe.empty()) {
+    ask_remove_ = -1;
+    return true;
+  }
+  const Game& game = AllGames()[index];
+  const float u = UiScale(width, height);
+  ImGui::SetNextWindowPos({0, 0});
+  ImGui::SetNextWindowSize({width, height});
+  ImGui::Begin("removequestion", nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground |
+                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                   ImGuiWindowFlags_NoNav);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  DrawBackdrop(dl, width, height, index < background_art_.size() ? background_art_[index] : std::filesystem::path());
+  const float bw = 900 * u, bh = 320 * u;
+  const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
+  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
+  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
+  const std::string title = std::string(german_ ? game.name_de : game.name_en) + (german_ ? " entfernen?" : ": remove it?");
+  Text(dl, bold_, 34 * u, {(width - TextWidth(bold_, 34 * u, title.c_str())) * 0.5f, a.y + 30 * u}, kGold, title.c_str());
+  const char* text = german_ ? "Der Code des Spiels und seine Disc-Kopie werden gel\xC3\xB6scht, das macht Platz f\xC3\xBCr ein "
+                               "anderes Spiel. Deine Skylander bleiben auf jeden Fall. Sollen die Spielst\xC3\xA4nde "
+                               "bleiben? Dann geht es nach einer Neuinstallation dort weiter."
+                             : "The game's code and its disc copy are deleted, which makes room for another game. Your "
+                               "Skylanders stay in any case. Keep the saves too? Then it goes on from there when you "
+                               "install it again.";
+  dl->AddText(regular_, 21 * u, {a.x + 36 * u, a.y + 88 * u}, kWhite, text, nullptr, bw - 72 * u);
+  const ImGuiIO& io = ImGui::GetIO();
+  const float button_w = 260 * u;
+  auto button = [&](float x, const char* pad, ImU32 col, const char* label, bool chosen) {
+    const ImVec2 p{x, b.y - 76 * u}, q{x + button_w, b.y - 24 * u};
+    const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
+    dl->AddRectFilled(p, q, over || chosen ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
+    if (chosen) dl->AddRect(p, q, kGold, 16 * u, 0, 2 * u);
+    const float w = TextWidth(bold_, 22 * u, label) + 2 * 0.62f * 22 * u + 22 * u * 0.4f;
+    ButtonHint(dl, bold_, 22 * u, {p.x + (button_w - w) * 0.5f, p.y + 13 * u}, pad, col, label);
+    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+  };
+  const float gap = (bw - 3 * button_w) / 4;
+  const bool keep = button(a.x + gap, "A", Rgba(70, 170, 70), german_ ? "Spielst\xC3\xA4nde behalten" : "Keep the saves", true);
+  const bool drop = button(a.x + 2 * gap + button_w, "X", Rgba(60, 110, 220),
+                           german_ ? "Spielst\xC3\xA4nde l\xC3\xB6schen" : "Delete the saves", false);
+  const bool cancel = button(a.x + 3 * gap + 2 * button_w, "B", Rgba(200, 60, 60), german_ ? "Abbrechen" : "Cancel", false);
+  ImGui::End();
+  const bool a_key = keep || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+  const bool x_key = drop || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false) || ImGui::IsKeyPressed(ImGuiKey_X, false);
+  if (a_key || x_key) {
+    ask_remove_ = -1;
+    const std::filesystem::path exe = found_[index].exe;
+    std::string why;
+    if (install_process_ || import_.running()) {
+      error_ = german_ ? "Nicht entfernt: erst die Installation bzw. das Einlesen abwarten"
+                       : "Not removed: wait for the install or the disc import to end";
+    } else if (RemoveGame(index, found_[index], why, german_)) {
+      if (x_key) DeleteSaves(game, exe, german_);
+      settings_.Close();
+      Refresh();
+      error_ = x_key ? (german_ ? "Entfernt, mit den Spielst\xC3\xA4nden. Die Figuren sind noch da."
+                                : "Removed, with its saves. The figures are still there.")
+                     : (german_ ? "Entfernt. Spielst\xC3\xA4nde, Einstellungen und Figuren sind noch da."
+                                : "Removed. Saves, settings and figures are still there.");
+    } else {
+      error_ = (german_ ? "Nicht entfernt: " : "Not removed: ") + why;
+    }
+    error_until_ = ImGui::GetTime() + 6.0;
+  } else if (cancel || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    ask_remove_ = -1;
+  }
+  return true;
+}
+
 bool LauncherUi::UpdateAvailable(size_t index) const {
   if (index >= installed_versions_.size() || index >= setups_.size() || setups_[index].empty()) return false;
   // A game copied into the games folder has no known version (no uninstall entry): the newest
@@ -2954,6 +3049,69 @@ void LauncherUi::ApplyDataFolder(const std::filesystem::path& picked) {
   }
 }
 
+#ifdef __ANDROID__
+// The install folder chosen on the setup's welcome page (the owner, 2026-12-08: one folder for everything): the
+// games and their discs go in <root>/Games, the saves, figures and settings in <root>/Skylanders. Data kept there
+// before (an earlier installation of the app) is taken as it is; otherwise what this one has so far moves there.
+void LauncherUi::ApplyInstallRoot(const std::filesystem::path& chosen) {
+  namespace fs = std::filesystem;
+  const fs::path root = RealFolder(chosen);
+  const fs::path games = root / "Games", data = DataFolderFor(root);
+  std::error_code ec;
+  fs::create_directories(games, ec);
+  if (ec || !fs::is_directory(games, ec)) {
+    error_ = (german_ ? "Der Ordner lie\xC3\x9F sich nicht anlegen: " : "The folder couldn't be made: ") + PathUtf8(games);
+    error_until_ = ImGui::GetTime() + 10.0;
+    HubWarn("install folder: cannot create " + PathUtf8(games) + (ec ? ": " + ec.message() : std::string()));
+    return;
+  }
+  auto has_files = [](const fs::path& dir) {
+    std::error_code e;
+    return fs::is_directory(dir, e) && !fs::is_empty(dir, e);
+  };
+  const std::string language = hub_.language;
+  const fs::path from = SkylandersDir();
+  const bool same = from == data || fs::equivalent(from, data, ec);
+  HubLog("install folder: " + PathUtf8(root));
+  // The games folder in the settings file that ends up in the data folder (before a move, which takes it along).
+  auto write_games_dir = [&] {
+    SetInstallDir(games);
+    hub_.games_dir = StoredFolder(games);
+    fs::create_directories(HubSettingsFile().parent_path(), ec);
+    WriteGameSetting(HubSettingsFile(), "Hub", "games_dir", "string", hub_.games_dir);
+    if (!language.empty()) WriteGameSetting(HubSettingsFile(), "Hub", "language", "string", language);
+  };
+  if (same) {
+    write_games_dir();
+  } else if (has_files(data)) {
+    // A reinstall: the saves and figures kept in the folder chosen then.
+    HubLog("install folder: taking the data already in " + PathUtf8(data));
+    skylanders::SetDataFolder(data);
+    if (DocumentsMoved()) SetSkylandersDirOverride(data);
+    write_games_dir();
+    hub_ = LoadHubSettings();
+    ApplyHubSettings();
+    LoadProfiles(german_);
+    figures_ = CountFigures();
+    CountAchievements();
+  } else if (has_files(from)) {
+    write_games_dir();
+    ApplyDataFolder(root);  // in the background (DrawDataMove), the games told when it is done (TakeDataMove)
+  } else {
+    fs::create_directories(data, ec);
+    skylanders::SetDataFolder(data);
+    if (DocumentsMoved()) SetSkylandersDirOverride(data);
+    write_games_dir();
+  }
+  {
+    std::ofstream out(InstallRootFile(), std::ios::binary | std::ios::trunc);
+    out << PathUtf8(root) << "\n";
+  }
+  if (!install_process_ && !Downloading()) Refresh();
+  setup_.UseGamesFolder(games);
+}
+#endif
+
 void LauncherUi::TogglePortableData() {
   const std::filesystem::path portable = skylanders::PortableFolder();
   std::string message;
@@ -3415,6 +3573,9 @@ bool LauncherUi::DrawScreens(float width, float height) {
         folder_browser_.SetForData(false);
       } else if (folder_for_data_) {
         ApplyDataFolder(chosen);
+      } else if (folder_for_root_) {
+        folder_for_root_ = false;
+        setup_.UseInstallRoot(RealFolder(chosen));  // applied when the welcome page is left
       } else {
         ApplyGamesFolder(chosen);
       }
@@ -3461,6 +3622,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
       browser_.Open();
     } else if (job.kind == SetupScreen::Job::Kind::kPickFolder) {
       folder_for_data_ = false;
+      folder_for_root_ = false;
       folder_browser_.SetForData(false);
       folder_browser_.Open(GamesFolderChosen() ? GamesFolder() : std::filesystem::path());
     } else if (job.kind == SetupScreen::Job::Kind::kPickDataFolder) {
@@ -3468,6 +3630,16 @@ bool LauncherUi::DrawScreens(float width, float height) {
       folder_browser_.SetForData(true);
       folder_browser_.Open(SkylandersDir().parent_path());
     }
+#ifdef __ANDROID__
+    else if (job.kind == SetupScreen::Job::Kind::kPickInstallRoot) {
+      folder_for_data_ = false;
+      folder_for_root_ = true;
+      folder_browser_.SetForData(false);
+      folder_browser_.Open(GamesFolderChosen() ? GamesFolder().parent_path() : std::filesystem::path());
+    } else if (job.kind == SetupScreen::Job::Kind::kSetInstallRoot) {
+      ApplyInstallRoot(job.disc);
+    }
+#endif
     if (const std::string language = setup_.TakeLanguage(); !language.empty()) {
       hub_.language = language;
       WriteGameSetting(HubSettingsFile(), "Hub", "language", "string", language);
@@ -3603,6 +3775,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
     const std::string action = hub_screen_.TakeAction();
     if (action == "choose_games_dir") {
       folder_for_data_ = false;
+      folder_for_root_ = false;
       folder_browser_.SetForData(false);
       folder_browser_.Open(GamesFolderChosen() ? GamesFolder() : std::filesystem::path());
     }
@@ -3614,6 +3787,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
     if (action == "portable_data" && !data_move_.running()) TogglePortableData();
     if (action == "import_im_figures" && !figure_import_.running()) {
       folder_for_data_ = false;
+      folder_for_root_ = false;
       folder_browser_.SetForData(false);
       folder_browser_.SetForFigures(true);
       folder_browser_.Open();
@@ -3660,6 +3834,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
     }
     return true;
   }
+  if (ask_remove_ >= 0) return DrawRemoveQuestion(width, height);
   if (settings_.is_open()) {
     settings_.Draw(width, height);
     // What was saved shows on the card at once.
@@ -3709,32 +3884,13 @@ bool LauncherUi::DrawScreens(float width, float height) {
       }
     }
 #ifdef __ANDROID__
-    // "Spiel entfernen" (Core of Light for Android): A twice within 5 s, then the game's code and disc go, its saves
-    // and the figures stay (games.h RemoveGame).
-    static double remove_armed_until = 0;
-    static size_t remove_armed_game = 0;
+    // "Spiel entfernen" (Core of Light for Android): a question first (DrawRemoveQuestion), whether the saves stay.
     if (game_action == "remove_game" && settings_game_ < found_.size()) {
-      const double now = ImGui::GetTime();
-      if (now > remove_armed_until || remove_armed_game != settings_game_) {
-        remove_armed_until = now + 5.0;
-        remove_armed_game = settings_game_;
-        settings_.ShowMessage(german_ ? "Noch einmal A: das Spiel wird entfernt (Spielst\xC3\xA4nde und Figuren bleiben)"
-                                      : "A again: the game is removed (saves and figures stay)");
+      if (install_process_ || import_.running()) {
+        settings_.ShowMessage(german_ ? "Erst die Installation bzw. das Einlesen abwarten"
+                                      : "Wait for the install or the disc import to end first");
       } else {
-        remove_armed_until = 0;
-        std::string why;
-        if (install_process_ || import_.running()) {
-          error_ = german_ ? "Nicht entfernt: erst die Installation bzw. das Einlesen abwarten"
-                           : "Not removed: wait for the install or the disc import to end";
-        } else if (RemoveGame(settings_game_, found_[settings_game_], why, german_)) {
-          settings_.Close();
-          Refresh();
-          error_ = german_ ? "Entfernt. Spielst\xC3\xA4nde, Einstellungen und Figuren sind noch da."
-                           : "Removed. Saves, settings and figures are still there.";
-        } else {
-          error_ = (german_ ? "Nicht entfernt: " : "Not removed: ") + why;
-        }
-        error_until_ = now + 6.0;
+        ask_remove_ = int(settings_game_);
       }
     }
 #endif

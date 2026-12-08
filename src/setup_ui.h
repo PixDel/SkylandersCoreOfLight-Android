@@ -25,6 +25,9 @@ class SetupScreen {
  public:
   void Init(ImFont* regular, ImFont* bold, bool german);
   void Open();
+  // Straight to the disc page for one game that isn't installed (its card tapped): its disc chosen first, then it
+  // is installed and the disc set up in one go. B goes back to the games.
+  void OpenForGame(size_t game);
   bool is_open() const { return open_; }
 
   // What the launcher knows now: its games, their setups, whether a setup runs, its disc import.
@@ -42,7 +45,12 @@ class SetupScreen {
   // page's row). The disc chosen there comes back with AddDisc, the games folder with UseGamesFolder;
   // the data folder the launcher moves itself (data_move.h).
   struct Job {
-    enum class Kind { kNone, kInstall, kImport, kCancel, kPickDisc, kPickFolder, kPickDataFolder } kind = Kind::kNone;
+    // Android: kPickInstallRoot opens the folder browser for the install folder (it comes back with
+    // UseInstallRoot), kSetInstallRoot (in `disc`) is the one chosen when the welcome page is left: the games
+    // folder and the data folder go in it (LauncherUi::ApplyInstallRoot).
+    enum class Kind {
+      kNone, kInstall, kImport, kCancel, kPickDisc, kPickFolder, kPickDataFolder, kPickInstallRoot, kSetInstallRoot
+    } kind = Kind::kNone;
     size_t game = 0;
     std::filesystem::path disc;
   };
@@ -55,6 +63,8 @@ class SetupScreen {
   // A games folder chosen in the folder browser (the launcher has set and saved it): shown and
   // kept among the row's choices.
   void UseGamesFolder(const std::filesystem::path& dir);
+  // Android: an install folder chosen in the folder browser, shown and kept among the welcome row's choices.
+  void UseInstallRoot(const std::filesystem::path& dir);
   // Closed (done or skipped), once: the launcher remembers it and doesn't open it again.
   bool TakeFinished();
 
@@ -89,6 +99,8 @@ class SetupScreen {
   std::vector<Row> rows_;  // one per game, in AllGames() order
   std::vector<std::filesystem::path> folders_;  // [0] empty: the default
   int folder_ = 0;
+  std::vector<std::filesystem::path> roots_;  // Android: the install folders offered (the microSD card's first)
+  int root_ = 0;
   std::shared_ptr<DiscSearch> search_;
   size_t taken_ = 0;  // the search's results looked at so far
   std::filesystem::path pending_disc_;  // chosen by hand, being read by the search's worker
@@ -100,6 +112,7 @@ class SetupScreen {
   int pick_for_ = -1;    // the game whose disc the file browser is choosing
   bool nearby_ = false;  // search_ is the look next to a chosen disc, not the whole PC
   bool finished_ = false;
+  bool single_game_ = false;  // opened by OpenForGame
 };
 
 }  // namespace coreoflight
