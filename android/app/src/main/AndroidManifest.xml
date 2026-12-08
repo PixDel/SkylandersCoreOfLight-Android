@@ -33,7 +33,7 @@
             android:name="de.pixdel.coreoflight.CoreOfLightActivity"
             android:exported="true"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|fontScale|fontWeightAdjustment|colorMode|touchscreen|mcc|mnc|keyboard|keyboardHidden|navigation"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -47,7 +47,7 @@
             android:exported="false"
             android:process=":game"
             android:screenOrientation="landscape"
-            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|fontScale|fontWeightAdjustment|colorMode|touchscreen|mcc|mnc|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true"
             android:launchMode="singleInstance" />
         <activity

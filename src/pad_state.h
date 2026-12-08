@@ -43,6 +43,35 @@ namespace coreoflight {
 
 inline constexpr size_t kMaxPads = 4;
 
+// A stick as menu keys (left / right / up / down), friendlier than one key per axis past a small
+// dead zone: a slight push up-left moved the selection up before. Now a stick counts in one direction
+// only, its main one (the push must lean clearly to it), and only past half way; it lets go below a
+// third, so it doesn't flicker at the edge. The analog values stay as they are.
+// `x` right +, `y` up +, both -32768..32767; `held` the stick's direction from the last frame
+// (-1 none, else the index into `keys`: left, right, up, down).
+inline void StickKeys(ImGuiIO& io, float x, float y, int& held, const ImGuiKey (&keys)[4], float dead) {
+  const float ax = std::abs(x) / 32767.0f, ay = std::abs(y) / 32767.0f;
+  const float lead = std::max(ax, ay), side = std::min(ax, ay);
+  const int dir = ax >= ay ? (x < 0 ? 0 : 1) : (y > 0 ? 2 : 3);
+  if (held >= 0) {
+    // Held: stays while the push is over a third and still leans more to it than to the other axis.
+    const float along = held < 2 ? ax : ay, across = held < 2 ? ay : ax;
+    const bool same_side = held == 0 ? x < 0 : held == 1 ? x > 0 : held == 2 ? y > 0 : y < 0;
+    if (!same_side || along < 0.35f || across > along) held = -1;
+  }
+  if (held < 0 && lead >= 0.5f && side <= lead * 0.7f) held = dir;  // about 35 degrees around the axis
+  for (int k = 0; k < 4; ++k) {
+    const float value = k == 0 ? -x : k == 1 ? x : k == 2 ? y : -y;
+    const float v = std::clamp((value - dead) / (32767.0f - dead), 0.0f, 1.0f);
+    io.AddKeyAnalogEvent(keys[k], held == k, v);
+  }
+}
+inline int g_stick_held[2] = {-1, -1};
+inline constexpr ImGuiKey kLeftStickKeys[4] = {ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight,
+                                               ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown};
+inline constexpr ImGuiKey kRightStickKeys[4] = {ImGuiKey_GamepadRStickLeft, ImGuiKey_GamepadRStickRight,
+                                                ImGuiKey_GamepadRStickUp, ImGuiKey_GamepadRStickDown};
+
 // A physical Portal of Power plugged into USB (VID 0x1430: PID 0x0150 PS3/Wii/Wii U/PC, PID 0x1F17 Xbox 360).
 enum class UsbPortalKind { kNone, kPs3WiiU, kXbox360 };
 inline std::atomic<UsbPortalKind> g_usb_portal{UsbPortalKind::kNone};
@@ -435,14 +464,8 @@ inline void UpdatePads(ImGuiIO& io) {
   analog(ImGuiKey_GamepadL2, merged.bLeftTrigger, XINPUT_GAMEPAD_TRIGGER_THRESHOLD, 255);
   analog(ImGuiKey_GamepadR2, merged.bRightTrigger, XINPUT_GAMEPAD_TRIGGER_THRESHOLD, 255);
   constexpr float kDead = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE;
-  analog(ImGuiKey_GamepadLStickLeft, merged.sThumbLX, -kDead, -32768);
-  analog(ImGuiKey_GamepadLStickRight, merged.sThumbLX, +kDead, +32767);
-  analog(ImGuiKey_GamepadLStickUp, merged.sThumbLY, +kDead, +32767);
-  analog(ImGuiKey_GamepadLStickDown, merged.sThumbLY, -kDead, -32768);
-  analog(ImGuiKey_GamepadRStickLeft, merged.sThumbRX, -kDead, -32768);
-  analog(ImGuiKey_GamepadRStickRight, merged.sThumbRX, +kDead, +32767);
-  analog(ImGuiKey_GamepadRStickUp, merged.sThumbRY, +kDead, +32767);
-  analog(ImGuiKey_GamepadRStickDown, merged.sThumbRY, -kDead, -32768);
+  StickKeys(io, merged.sThumbLX, merged.sThumbLY, g_stick_held[0], kLeftStickKeys, kDead);
+  StickKeys(io, merged.sThumbRX, merged.sThumbRY, g_stick_held[1], kRightStickKeys, kDead);
 }
 
 // A controller button held, or (with `keys`) Enter, Space or Esc.
@@ -707,15 +730,9 @@ inline void UpdatePads(ImGuiIO& io) {
   analog(ImGuiKey_GamepadL2, float(lt), 3800.0f, 32767.0f);
   analog(ImGuiKey_GamepadR2, float(rt), 3800.0f, 32767.0f);
   constexpr float kDead = 7849.0f;
-  analog(ImGuiKey_GamepadLStickLeft, float(lx), -kDead, -32768.0f);
-  analog(ImGuiKey_GamepadLStickRight, float(lx), +kDead, +32767.0f);
   // SDL Y axes are negative up and positive down.
-  analog(ImGuiKey_GamepadLStickUp, float(ly), -kDead, -32768.0f);
-  analog(ImGuiKey_GamepadLStickDown, float(ly), +kDead, +32767.0f);
-  analog(ImGuiKey_GamepadRStickLeft, float(rx), -kDead, -32768.0f);
-  analog(ImGuiKey_GamepadRStickRight, float(rx), +kDead, +32767.0f);
-  analog(ImGuiKey_GamepadRStickUp, float(ry), -kDead, -32768.0f);
-  analog(ImGuiKey_GamepadRStickDown, float(ry), +kDead, +32767.0f);
+  StickKeys(io, float(lx), -float(ly), g_stick_held[0], kLeftStickKeys, kDead);
+  StickKeys(io, float(rx), -float(ry), g_stick_held[1], kRightStickKeys, kDead);
 }
 
 inline bool InputHeld(bool keys = true) {
