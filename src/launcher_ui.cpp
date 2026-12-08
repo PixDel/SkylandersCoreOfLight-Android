@@ -4104,6 +4104,10 @@ bool LauncherUi::DrawScreens(float width, float height) {
       any_ready = any_ready || state == DiscState::kMatches;
       checking = checking || state == DiscState::kChecking;
     }
+#ifdef __ANDROID__
+    // The cards say it themselves there ("Installieren", "Disc einlesen"); the line lay under the button bar.
+    any_ready = true;
+#endif
     if (!any_ready && !checking && !import_.running()) {
       const float bw = std::min(760 * u, width - 96 * u), bh = 64 * u;
       const ImVec2 a{(width - bw) * 0.5f, y0 + rows_h + 18 * u}, b{a.x + bw, a.y + bh};

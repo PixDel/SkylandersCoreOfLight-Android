@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Core of Light</string>
-    <string name="all_files_title">Access to the Skylanders folder</string>
-    <string name="all_files_text">Core of Light keeps the figures and saves of every game in Documents/Skylanders, so that they stay when a game is removed. Android asks for "All files access" for that.</string>
+    <string name="all_files_title">Access to the install folder</string>
+    <string name="all_files_text">Core of Light keeps the discs of the games, your saves and figures in a folder of your choice, the microSD card for example. Saves and figures stay there when a game is removed. Android asks for "All files access" for that.</string>
     <string name="second_screen_title">Portal: tap a Skylander to put it on</string>
     <string name="second_screen_waiting">Portal: the Skylanders come once the game has started</string>
     <string name="second_screen_heading">PORTAL</string>

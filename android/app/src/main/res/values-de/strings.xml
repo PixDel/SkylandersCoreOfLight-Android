@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="all_files_title">Zugriff auf den Skylanders-Ordner</string>
-    <string name="all_files_text">Core of Light legt Figuren und Spielstände aller Spiele in Documents/Skylanders ab, damit sie erhalten bleiben, wenn ein Spiel entfernt wird. Dafür fragt Android nach dem Zugriff auf alle Dateien.</string>
+    <string name="all_files_title">Zugriff auf den Installationsordner</string>
+    <string name="all_files_text">Core of Light legt die Discs der Spiele, deine Spielstände und Figuren in einem Ordner deiner Wahl ab, zum Beispiel auf der microSD-Karte. Spielstände und Figuren bleiben dort, auch wenn ein Spiel entfernt wird. Dafür fragt Android nach dem Zugriff auf alle Dateien.</string>
     <string name="second_screen_title">Portal: Tippe auf einen Skylander, um ihn aufzustellen</string>
     <string name="second_screen_waiting">Portal: Die Skylander erscheinen, sobald das Spiel gestartet ist</string>
     <string name="second_screen_heading">PORTAL</string>

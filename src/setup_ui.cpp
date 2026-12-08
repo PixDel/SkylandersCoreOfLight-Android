@@ -467,13 +467,13 @@ void SetupScreen::DrawDiscs(float width, float height, const Launcher& launcher)
                     german_ ? "A auf einem Spiel: seine Disc w\xC3\xA4hlen (ISO oder entpackter Ordner). Die anderen sucht Core of Light dann im selben Ordner."
                             : "A on a game: choose its disc (ISO or unpacked folder). Core of Light then looks for the others in the same folder.");
     } else if (done && nearby_) {
-      std::snprintf(text, sizeof(text), german_ ? "Im selben Ordner gesucht: %d von 6 Spielen zugeordnet. Stimmt eines nicht, w\xC3\xA4hlt A darauf eine andere Disc."
-                                                : "Searched the same folder: %d of 6 games filled in. If one is wrong, A on it picks another disc.",
-                    games);
+      std::snprintf(text, sizeof(text), german_ ? "Im selben Ordner gesucht: %d von %d Spielen zugeordnet. Stimmt eines nicht, w\xC3\xA4hlt A darauf eine andere Disc."
+                                                : "Searched the same folder: %d of %d games filled in. If one is wrong, A on it picks another disc.",
+                    games, int(rows_.size()));
     } else if (done) {
-      std::snprintf(text, sizeof(text), german_ ? "Suche fertig: %d ISOs, %d entpackte Discs, %d von 6 Spielen gefunden"
-                                                : "Search done: %d ISOs, %d unpacked discs, %d of 6 games found",
-                    isos, unpacked, games);
+      std::snprintf(text, sizeof(text), german_ ? "Suche fertig: %d ISOs, %d entpackte Discs, %d von %d Spielen gefunden"
+                                                : "Search done: %d ISOs, %d unpacked discs, %d of %d games found",
+                    isos, unpacked, games, int(rows_.size()));
     } else {
       std::snprintf(text, sizeof(text), german_ ? "Suche l\xC3\xA4uft ...  %d Ordner, %d ISOs, %d entpackte Discs"
                                                 : "Searching ...  %d folders, %d ISOs, %d unpacked discs",
