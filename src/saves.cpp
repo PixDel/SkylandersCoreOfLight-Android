@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
+#include <mutex>
 
 #include "games.h"
 #include "hub_log.h"
@@ -213,6 +215,72 @@ int AutoBackup(const Profile& p, const Game& game, const fs::path& exe, size_t k
     for (size_t i = keep; i < autos.size(); ++i) fs::remove_all(autos[i].folder, ec);
   }
   return made;
+}
+
+fs::path DailyBackupsDir() { return SkylandersDir() / "Backups" / "Daily"; }
+
+int DailyBackup(size_t keep) {
+  // At the launcher's start (its own thread) and before a game starts: one at a time.
+  static std::mutex mutex;
+  std::lock_guard<std::mutex> lock(mutex);
+  const std::time_t now = std::time(nullptr);
+  std::tm local{};
+#ifdef _WIN32
+  localtime_s(&local, &now);
+#else
+  localtime_r(&now, &local);
+#endif
+  char day[16];
+  std::strftime(day, sizeof(day), "%Y-%m-%d", &local);
+  const fs::path root = SkylandersDir(), daily = DailyBackupsDir(), target = daily / day;
+  std::error_code ec;
+  if (fs::exists(target, ec)) return 0;  // today's is there
+  if (!fs::is_directory(root, ec)) return 0;
+  // Written under another name first: a copy cut short (the app closed) isn't taken for today's.
+  const fs::path stage = daily / (std::string(day) + ".part");
+  fs::remove_all(stage, ec);
+  int files = 0;
+  bool failed = false;
+  for (fs::recursive_directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
+    if (ec) break;
+    const fs::path relative = fs::relative(it->path(), root, ec);
+    if (ec) break;
+    const std::string first = relative.begin() == relative.end() ? std::string() : PathUtf8(*relative.begin());
+    const std::string name = PathUtf8(it->path().filename());
+    // Not the copies themselves, the pictures read from the discs (they come back by themselves), or what the
+    // games write for themselves (logs, shader caches).
+    if (it->is_directory(ec) &&
+        ((it.depth() == 0 && (first == "Backups" || first == "Pictures")) || name == "logs" || name == "cache")) {
+      it.disable_recursion_pending();
+      continue;
+    }
+    if (!it->is_regular_file(ec)) continue;
+    fs::create_directories((stage / relative).parent_path(), ec);
+    if (!fs::copy_file(it->path(), stage / relative, fs::copy_options::overwrite_existing, ec)) {
+      HubWarn("daily backup: could not copy " + PathUtf8(relative) + ": " + ec.message());
+      failed = true;
+      break;
+    }
+    ++files;
+  }
+  if (failed || !files) {  // nothing to keep yet (a first start)
+    fs::remove_all(stage, ec);
+    return 0;
+  }
+  fs::rename(stage, target, ec);
+  if (ec) {
+    fs::remove_all(stage, ec);
+    return 0;
+  }
+  // The newest `keep` days stay (the names sort by date).
+  std::vector<fs::path> days;
+  for (fs::directory_iterator it(daily, ec), end; it != end; it.increment(ec)) {
+    if (it->is_directory(ec) && it->path().extension() != ".part") days.push_back(it->path());
+  }
+  std::sort(days.begin(), days.end());
+  for (size_t i = 0; i + keep < days.size(); ++i) fs::remove_all(days[i], ec);
+  HubLog("daily backup: " + std::to_string(files) + " files in " + PathUtf8(target));
+  return files;
 }
 
 int DeleteSaves(const Game& game, const fs::path& exe, bool german) {

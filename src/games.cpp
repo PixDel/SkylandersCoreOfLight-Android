@@ -696,6 +696,14 @@ bool StartGameInstall(size_t game, const fs::path& setup, bool german, void** pr
     } else if (const fs::path kept = KeptSettingsFile(g); IsFile(kept)) {
       // Installed again after "Remove game": the settings it had.
       fs::copy_file(kept, stage / toml.filename(), fs::copy_options::overwrite_existing, ec);
+    } else {
+      // A first installation starts with the best picture (the owner, 2026-12-08: the game's own scene size,
+      // the native renderer, 30 FPS as on the console); the player turns it down in the settings if the device
+      // can't keep up. The same names in all four games.
+      const fs::path first = stage / toml.filename();
+      WriteGameSetting(first, "Graphics", "frame_rate_limit", "int", "30");
+      WriteGameSetting(first, "Graphics", "scene_size", "string", "");
+      WriteGameSetting(first, "NativeXRenderer", "native_x_renderer", "bool", "true");
     }
     if (fs::exists(target, ec)) fs::rename(target, old, ec);
     if (ec) return fail("the installed game couldn't be replaced: " + ec.message());

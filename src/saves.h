@@ -50,6 +50,13 @@ bool RestoreSave(const Profile& p, const Game& game, const SaveSlot& slot, const
 // since its last automatic copy is copied (marked "auto"), and only the newest `keep` automatic
 // copies of a save stay. A save is about 100 KB. How many were copied.
 int AutoBackup(const Profile& p, const Game& game, const std::filesystem::path& exe, size_t keep = 10);
+// Once a day (the owner's wish, 2026-12-08: rather too many copies than too few): the whole data folder - saves,
+// figures, profiles, achievements, play time, the hub's settings - copied into Backups/Daily/<date>, without the
+// copies themselves, the disc pictures and the games' logs and shader caches (well under 10 MB). Nothing when
+// today's is there already; the newest `keep` days stay. How many files were copied.
+int DailyBackup(size_t keep = 30);
+// Where the daily copies are.
+std::filesystem::path DailyBackupsDir();
 // Why the last copy or restore failed, for the message.
 std::string LastSaveError();
 // Where the launcher's copies of the profile's saves of the game are.

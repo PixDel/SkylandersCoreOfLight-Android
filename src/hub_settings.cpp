@@ -235,10 +235,14 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
   page.settings.push_back(Switch(
       "auto_backup", "Back up saves", "Spielst\xC3\xA4nde sichern",
       "When a game starts and ends and every 60 minutes while it runs, a copy of each of its saves that "
-      "changed (about 100 KB each; the newest 10 stay). RT on a card shows them and puts one back.",
+      "changed (about 100 KB each; the newest 10 stay). RT on a card shows them and puts one back.\n"
+      "Also once a day a copy of the whole data folder (saves, figures, profiles, achievements) in "
+      "Backups/Daily, the last 30 days (about 20 MB a day on a memory card).",
       "Beim Start und Ende eines Spiels und alle 60 Minuten w\xC3\xA4hrend es l\xC3\xA4uft eine Kopie jedes "
       "Spielstands, der sich ge\xC3\xA4ndert hat (je etwa 100 KB; die neuesten 10 bleiben). RT auf einer "
-      "Karte zeigt sie und holt einen zur\xC3\xBC" "ck.",
+      "Karte zeigt sie und holt einen zur\xC3\xBC" "ck.\n"
+      "Au\xC3\x9F" "erdem einmal am Tag eine Kopie des ganzen Datenordners (Spielst\xC3\xA4nde, Figuren, Profile, "
+      "Erfolge) in Backups/Daily, die letzten 30 Tage (auf einer Speicherkarte etwa 20 MB am Tag).",
       settings.auto_backup));
   // A button: the games folder (games.h GamesFolder), chosen in the launcher's folder browser; the
   // games are looked for there again at once (copied ones too: another drive, a network drive, a

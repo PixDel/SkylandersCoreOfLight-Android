@@ -370,6 +370,8 @@ void LauncherUi::Init(const std::filesystem::path& launcher_dir, ImFont* regular
   hub_ = LoadHubSettings();
   ApplyHubSettings();
   old_data_ = OldDataToDelete();
+  // Today's copy of the whole data folder, in the background (saves.h DailyBackup).
+  if (hub_.auto_backup) std::thread([] { DailyBackup(); }).detach();
   ask_old_data_ = !old_data_.empty() && !hub_.old_data_kept;
   work_ = std::make_shared<UpdateWork>();
   if (!Offline()) releases_ = LoadKnownReleases();  // --offline: no release, nothing to download
@@ -842,7 +844,10 @@ void LauncherUi::Start(size_t index) {
   void* process = nullptr;
   std::string error;
   // The saves as they are before the game touches them (unchanged ones aren't copied again).
-  if (hub_.auto_backup) AutoBackup(ActiveProfile(), AllGames()[index], found_[index].exe);
+  if (hub_.auto_backup) {
+    DailyBackup();  // the first game of the day (the launcher may have run since yesterday)
+    AutoBackup(ActiveProfile(), AllGames()[index], found_[index].exe);
+  }
   if (StartGame(found_[index], error, &process)) {
     started_ = process;
     ds3_process_ = false;
