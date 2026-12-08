@@ -773,6 +773,34 @@ void SetupScreen::DrawWork(float width, float height, const Launcher& launcher) 
                                     : "; the red ones failed, A on their card tries again")
                          : "");
     Text(dl, bold_, 22 * u, {left, y + 16 * u}, ok ? kGreen : kDim, text, right);
+    // The discs the games were set up from aren't needed any more: everything is in the games folder now. Only a
+    // note: they are the player's own files, deleted (or kept) by the player.
+    std::string sources;
+    int source_count = 0;
+    for (size_t i = 0; i < rows_.size(); ++i) {
+      const Row& r = rows_[i];
+      std::error_code src_ec;
+      if (r.state != State::kDone || r.disc.empty() || !std::filesystem::exists(r.disc, src_ec) ||
+          std::filesystem::equivalent(r.disc, InstallFolder(AllGames()[i]) / "rom", src_ec)) {
+        continue;
+      }
+      const std::u8string u8 = r.disc.u8string();
+      sources += "\n" + std::string(u8.begin(), u8.end());
+      ++source_count;
+    }
+    if (source_count) {
+      const std::string note =
+          (german_ ? (source_count == 1 ? "Deine Disc (ISO oder Ordner) wird nicht mehr gebraucht (das Spiel liegt jetzt im Spiele-Ordner). "
+                                          "Du kannst sie l\xC3\xB6schen, um Platz zu sparen:"
+                                        : "Deine Discs (ISOs oder Ordner) werden nicht mehr gebraucht (die Spiele liegen jetzt im Spiele-Ordner). "
+                                          "Du kannst sie l\xC3\xB6schen, um Platz zu sparen:")
+                   : (source_count == 1 ? "Your disc (ISO or folder) isn't needed any more (the game is in the games folder now). "
+                                          "You can delete it to save space:"
+                                        : "Your discs (ISOs or folders) aren't needed any more (the games are in the games folder now). "
+                                          "You can delete them to save space:")) +
+          sources;
+      Text(dl, regular_, 20 * u, {left, y + 60 * u}, kDim, note.c_str(), right - left);
+    }
     if (Accept() || Back()) {
       finished_ = true;
       open_ = false;

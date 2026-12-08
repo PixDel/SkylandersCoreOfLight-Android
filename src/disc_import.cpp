@@ -476,7 +476,16 @@ void DiscImport::Start(const fs::path& iso, const std::vector<Found>& found, boo
       if (fs::equivalent(rom, InstallFolder(games[game]) / "rom", same_ec)) RememberDiscCopy(games[game], rom);
     }
 #endif
-    say(name + (german ? ": Disc eingerichtet, bereit zum Spielen." : ": disc set up, ready to play."), Phase::kDone);
+    // Copied or unpacked from somewhere else: that ISO or folder isn't needed any more (the player's own, only said).
+    std::error_code same_src_ec;
+    const bool source_spare = !fs::equivalent(iso, rom, same_src_ec);
+    say(name + (german ? ": Disc eingerichtet, bereit zum Spielen." : ": disc set up, ready to play.") +
+            (!source_spare ? std::string()
+             : german      ? (folder ? " Der Disc-Ordner wird nicht mehr gebraucht und kann gel\xC3\xB6scht werden."
+                                     : " Die ISO wird nicht mehr gebraucht und kann gel\xC3\xB6scht werden.")
+                           : (folder ? " The disc folder isn't needed any more and can be deleted."
+                                     : " The ISO isn't needed any more and can be deleted.")),
+        Phase::kDone);
   }).detach();
 }
 

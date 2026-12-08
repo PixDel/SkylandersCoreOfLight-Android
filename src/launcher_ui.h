@@ -264,6 +264,8 @@ class LauncherUi {
   bool folder_for_data_ = false;
   bool folder_for_root_ = false;  // Android: the setup's install folder (SetupScreen::UseInstallRoot)
   void ApplyInstallRoot(const std::filesystem::path& root);
+  void OpenDiscBrowser();
+  void RememberDiscDir(const std::filesystem::path& disc);
   // Imaginators figures from a folder (#34): picked in the same browser (FileBrowser::for_figures),
   // from the settings' "Imaginators-Figuren importieren"; what came in shows as a toast.
   FigureImport figure_import_;

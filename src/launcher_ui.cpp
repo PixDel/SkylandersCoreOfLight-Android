@@ -828,7 +828,7 @@ void LauncherUi::Start(size_t index) {
     case DiscState::kMatches:
       break;
     case DiscState::kMissing:
-      if (!import_.running()) browser_.Open();
+      if (!import_.running()) OpenDiscBrowser();
       return;
     case DiscState::kOther:
       say("Diese Disc-Version unterst\xC3\xBCtzt das Spiel nicht (X: eine andere Disc einlesen)",
@@ -2367,7 +2367,7 @@ bool LauncherUi::DrawReimportQuestion(float width, float height) {
     repair_disc_ = true;
     browse_for_language_ = false;
     browser_.SetForLanguage(false);
-    browser_.Open();
+    OpenDiscBrowser();
   } else if (later || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     ask_reimport_.clear();
   }
@@ -3049,6 +3049,34 @@ void LauncherUi::ApplyDataFolder(const std::filesystem::path& picked) {
   }
 }
 
+// The disc browser where the last disc came from (Android, kept across starts in Hub/last_disc_dir): the next
+// game's disc is usually next to it. Elsewhere (and the first time) where the browser starts by itself.
+void LauncherUi::OpenDiscBrowser() {
+#ifdef __ANDROID__
+  const auto hub = ReadIni(HubSettingsFile());
+  const auto last = hub.find("last_disc_dir");
+  std::error_code ec;
+  if (last != hub.end() && !last->second.empty() && std::filesystem::is_directory(PathFromUtf8(last->second), ec)) {
+    browser_.Open(PathFromUtf8(last->second));
+    return;
+  }
+#endif
+  browser_.Open();
+}
+
+// An unpacked disc (".../Trap Team/rom") is remembered by the folder its game's folder is in, an ISO by its own
+// folder (Android).
+void LauncherUi::RememberDiscDir(const std::filesystem::path& disc) {
+#ifdef __ANDROID__
+  std::error_code ec;
+  const std::filesystem::path near =
+      std::filesystem::is_directory(disc, ec) ? disc.parent_path().parent_path() : disc.parent_path();
+  WriteGameSetting(HubSettingsFile(), "Hub", "last_disc_dir", "string", PathUtf8(near));
+#else
+  (void)disc;
+#endif
+}
+
 #ifdef __ANDROID__
 // The install folder chosen on the setup's welcome page (the owner, 2026-12-08: one folder for everything): the
 // games and their discs go in <root>/Games, the saves, figures and settings in <root>/Skylanders. Data kept there
@@ -3593,15 +3621,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
           TakeLanguageDisc(chosen);
         } else {
           setup_.AddDisc(chosen);
-#ifdef __ANDROID__
-          // An unpacked disc (".../Trap Team/rom") is remembered by the folder its game's folder is in, an ISO by
-          // its own folder: the next one is usually there.
-          std::error_code dir_ec;
-          const std::filesystem::path near = std::filesystem::is_directory(chosen, dir_ec)
-                                                 ? chosen.parent_path().parent_path()
-                                                 : chosen.parent_path();
-          WriteGameSetting(HubSettingsFile(), "Hub", "last_disc_dir", "string", PathUtf8(near));
-#endif
+          RememberDiscDir(chosen);
         }
       }
       return true;
@@ -3628,19 +3648,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
     } else if (job.kind == SetupScreen::Job::Kind::kCancel) {
       import_.Cancel();
     } else if (job.kind == SetupScreen::Job::Kind::kPickDisc) {
-#ifdef __ANDROID__
-      // Where the last disc came from (kept across starts): the next game's disc is usually next to it.
-      const auto hub = ReadIni(HubSettingsFile());
-      const auto last = hub.find("last_disc_dir");
-      std::error_code last_ec;
-      if (last != hub.end() && !last->second.empty() && std::filesystem::is_directory(PathFromUtf8(last->second), last_ec)) {
-        browser_.Open(PathFromUtf8(last->second));
-      } else {
-        browser_.Open();
-      }
-#else
-      browser_.Open();
-#endif
+      OpenDiscBrowser();
     } else if (job.kind == SetupScreen::Job::Kind::kPickFolder) {
       folder_for_data_ = false;
       folder_for_root_ = false;
@@ -3700,6 +3708,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
       } else if (browse_for_language_ || IsImaginatorsPs3Disc(chosen)) {
         TakeLanguageDisc(chosen);
       } else if (!import_.running()) {
+        RememberDiscDir(chosen);
         import_.Start(chosen, found_, german_, repair_disc_);
       }
     }
@@ -4109,7 +4118,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
   // into its rom folder.
   if (!import_.running() &&
       (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false) || ImGui::IsKeyPressed(ImGuiKey_D, false))) {
-    browser_.Open();  // ISO files and unpacked discs alike, with the pad (file_browser.h)
+    OpenDiscBrowser();  // ISO files and unpacked discs alike, with the pad (file_browser.h)
   }
   // O: the Windows dialog for a folder with an unpacked disc (dropping one on the window works too).
   if (!import_.running() && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
@@ -4138,7 +4147,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
       const char* line = german_ ? "Noch keine Disc eingelesen  \xC2\xB7  X: Disc einlesen (ISO oder Ordner)"
                                  : "No disc set up yet  \xC2\xB7  X: add a disc (ISO or folder)";
       Text(dl, bold_, 22 * u, {a.x + (bw - TextWidth(bold_, 22 * u, line)) * 0.5f, a.y + 19 * u}, kWhite, line);
-      if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) browser_.Open();
+      if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) OpenDiscBrowser();
     }
   }
   // The chosen game's settings are read ahead (the game takes a few seconds to name them).
