@@ -729,6 +729,13 @@ void LauncherUi::GameEnded() {
   if (hub_.auto_backup && running_game_ < found_.size()) {
     AutoBackup(running_profile_, AllGames()[running_game_], found_[running_game_].exe);
   }
+  // Its settings as the game left them: its own menu may have changed them. Read again for the card, and the
+  // settings page loaded afresh when it opens next (it kept the values from before the game).
+  if (running_game_ < found_.size() && !found_[running_game_].exe.empty()) {
+    const Found& f = found_[running_game_];
+    found_[running_game_].settings = ReadIni(f.exe.parent_path() / (UserDataName(f.exe) + ".toml"));
+    if (running_game_ < loaders_.size()) loaders_[running_game_] = SettingsLoader();
+  }
   last_key_ = running_key_;
   running_key_.clear();
 }
