@@ -22,6 +22,25 @@ bool IsRealToySubpath(const std::filesystem::path& path);
 // Standard OS paths and environment info.
 std::filesystem::path SelfExePath();
 std::filesystem::path LocalAppDataDir();
+// Where exports and reports go, as the messages name it: the desktop, or on Android the Download folder
+// (android_jni.cpp points XDG_DESKTOP_DIR there). String literals, so they join with the text around them.
+#ifdef __ANDROID__
+#define COL_ON_DESKTOP_DE "Im Download-Ordner"
+#define COL_ON_DESKTOP_EN "In the Download folder"
+#define COL_IN_DESKTOP_DE "im Download-Ordner"
+#define COL_IN_DESKTOP_EN "in the Download folder"
+#define COL_ONTO_DESKTOP_DE "in den Download-Ordner"
+#define COL_THE_DESKTOP_DE "der Download-Ordner"
+#define COL_THE_DESKTOP_EN "the Download folder"
+#else
+#define COL_ON_DESKTOP_DE "Auf dem Desktop"
+#define COL_ON_DESKTOP_EN "On the desktop"
+#define COL_IN_DESKTOP_DE "auf dem Desktop"
+#define COL_IN_DESKTOP_EN "on the desktop"
+#define COL_ONTO_DESKTOP_DE "auf den Desktop"
+#define COL_THE_DESKTOP_DE "der Desktop"
+#define COL_THE_DESKTOP_EN "the desktop"
+#endif
 std::filesystem::path DesktopDir();
 std::filesystem::path UserDownloadsDir();
 std::filesystem::path TempDir();

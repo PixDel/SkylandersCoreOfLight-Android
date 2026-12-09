@@ -689,8 +689,8 @@ bool LauncherUi::DrawCrashReport(float width, float height) {
   std::snprintf(code, sizeof(code), german_ ? "Fehlercode 0x%08lX%s" : "Error code 0x%08lX%s", crash_code_,
                 sig_text.c_str());
   Text(dl, regular_, 20 * u, {(width - TextWidth(regular_, 20 * u, code)) * 0.5f, a.y + 80 * u}, kDim, code);
-  const char* line = german_ ? "Problem melden legt die Logs als Textdatei auf den Desktop, ohne deinen Benutzernamen."
-                             : "Report a problem puts the logs on the desktop as a text file, without your user name.";
+  const char* line = german_ ? "Problem melden legt die Logs als Textdatei " COL_ONTO_DESKTOP_DE ", ohne deinen Benutzernamen."
+                             : "Report a problem puts the logs " COL_IN_DESKTOP_EN " as a text file, without your user name.";
   if (dll_line.empty()) {
     Text(dl, regular_, 19 * u, {(width - TextWidth(regular_, 19 * u, line)) * 0.5f, a.y + 118 * u}, kWhite, line);
   } else {
@@ -718,7 +718,7 @@ bool LauncherUi::DrawCrashReport(float width, float height) {
     if (report.empty()) {
       error_ = error;
     } else {
-      error_ = (german_ ? "Auf dem Desktop: " : "On the desktop: ") + PathUtf8(report.filename());
+      error_ = (german_ ? COL_ON_DESKTOP_DE ": " : COL_ON_DESKTOP_EN ": ") + PathUtf8(report.filename());
       OpenInFileManager(report, true);
     }
     error_until_ = ImGui::GetTime() + 8.0;
@@ -2201,9 +2201,9 @@ bool LauncherUi::DrawExportGame(float width, float height) {
   dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
   const char* title = german_ ? "Spielst\xC3\xA4nde eines Spiels teilen" : "Share one game's saves";
   Text(dl, bold_, 32 * u, {(width - TextWidth(bold_, 32 * u, title)) * 0.5f, a.y + 26 * u}, kGold, title);
-  const char* line = german_ ? "Welches Spiel? Seine Spielst\xC3\xA4nde kommen in eine Datei auf dem Desktop, ohne die "
+  const char* line = german_ ? "Welches Spiel? Seine Spielst\xC3\xA4nde kommen in eine Datei " COL_IN_DESKTOP_DE ", ohne die "
                                "Einstellungen des Spiels."
-                             : "Which game? Its saves go into a file on the desktop, without the game's settings.";
+                             : "Which game? Its saves go into a file " COL_IN_DESKTOP_EN ", without the game's settings.";
   Text(dl, regular_, 21 * u, {a.x + 40 * u, a.y + 78 * u}, kWhite, line, bw - 80 * u);
   const ImGuiIO& io = ImGui::GetIO();
   int clicked = -1;
@@ -3864,7 +3864,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
       if (report.empty()) {
         hub_screen_.ShowMessage(error);
       } else {
-        hub_screen_.ShowMessage((german_ ? "Auf dem Desktop: " : "On the desktop: ") + PathUtf8(report.filename()));
+        hub_screen_.ShowMessage((german_ ? COL_ON_DESKTOP_DE ": " : COL_ON_DESKTOP_EN ": ") + PathUtf8(report.filename()));
         OpenInFileManager(report, true);
       }
     }

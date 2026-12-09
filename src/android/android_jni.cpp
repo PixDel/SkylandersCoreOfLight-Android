@@ -97,6 +97,8 @@ void Init() {
   }
   if (!g_cache.empty()) setenv("TMPDIR", g_cache.c_str(), 1);
   if (!g_shared.empty()) setenv("XDG_DOWNLOAD_DIR", (g_shared / "Download").c_str(), 1);
+  // Exports and problem reports go to the "desktop" (platform.h DesktopDir); on Android that is the Download folder.
+  if (!g_shared.empty()) setenv("XDG_DESKTOP_DIR", (g_shared / "Download").c_str(), 1);
   // The device's language for the launcher's first start (platform.cpp IsGermanOsLocale reads LANG): "de_DE.UTF-8".
   if (std::string tag = StaticString("language"); !tag.empty()) {
     for (char& c : tag) c = c == '-' ? '_' : c;

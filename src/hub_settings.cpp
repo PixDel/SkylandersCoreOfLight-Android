@@ -145,6 +145,12 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                      "language is on its card (Y).";
   language.help_de = "Die Sprache der Men\xC3\xBCs in Core of Light. Automatisch folgt Windows. Die Sprache jedes "
                      "Spiels steht auf seiner Karte (Y).";
+#ifdef __ANDROID__
+  language.help_en = "The language of the launcher's menus. Automatic follows the device's language. Each game's own "
+                     "language is on its card (Y).";
+  language.help_de = "Die Sprache der Men\xC3\xBCs in Core of Light. Automatisch folgt der Sprache des Ger\xC3\xA4ts. "
+                     "Die Sprache jedes Spiels steht auf seiner Karte (Y).";
+#endif
   language.type = "string";
   language.category = kCategory;
   language.value = settings.language;
@@ -203,6 +209,10 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                                  "Bildschirme gleiten und blenden ein; Lichtfunken laufen um die gew\xC3\xA4hlte "
                                  "Spielkarte und das Profilbild.",
                                  settings.animations));
+  // Android: not the rows for a PC only. Handheld mode and fullscreen (the app always fills the screen, its text is
+  // already larger), portable data on a USB stick, and what belongs to SuperChargers and Imaginators (not on
+  // Android).
+#ifndef __ANDROID__
   {
     // Handheld mode (#39): bigger screens, games set up at 1x.
     GameSetting handheld;
@@ -232,6 +242,7 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                                  "oder einen Handheld. F11 oder Alt+Enter schalten auch um; --fullscreen in seiner "
                                  "Befehlszeile (Steams Startoptionen) startet ihn immer im Vollbild.",
                                  settings.fullscreen));
+#endif
   page.settings.push_back(Switch(
       "auto_backup", "Back up saves", "Spielst\xC3\xA4nde sichern",
       "When a game starts and ends and every 60 minutes while it runs, a copy of each of its saves that "
@@ -259,6 +270,14 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                    "seinen Unterordnern, mit ihrer Disc, auch von einem anderen PC dorthin kopierte (ein anderes "
                    "Laufwerk, ein Netzlaufwerk, ein Linux-Ordner, wenn er mit Proton l\xC3\xA4uft). Ein woanders "
                    "installiertes Spiel bleibt, wo es ist.";
+#ifdef __ANDROID__
+  folder.help_en = "Where the games' discs are and where new ones go: the install folder's Games at first. The launcher "
+                   "finds a game's disc in this folder and its subfolders; a disc set up in a folder chosen before "
+                   "stays found.";
+  folder.help_de = "Wo die Discs der Spiele liegen und wohin neue kommen: zuerst Games im Installationsordner. Core of "
+                   "Light findet die Disc eines Spiels in diesem Ordner und seinen Unterordnern; eine in einem fr\xC3\xBCher "
+                   "gew\xC3\xA4hlten Ordner eingerichtete Disc bleibt gefunden.";
+#endif
   folder.type = "action";
   {
     std::string en, de;
@@ -278,6 +297,14 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
   data.help_de = "Wo die Spiele deine Spielst\xC3\xA4nde, Erfolge und Figuren ablegen und Core of Light seine "
                  "Profile und Einstellungen: ein Ordner f\xC3\xBCr alle sechs Spiele. Ein anderer Ordner "
                  "nimmt alles mit; der alte wird erst gel\xC3\xB6scht, wenn du es sagst.";
+#ifdef __ANDROID__
+  data.help_en = "Where the games keep your saves, achievements and figures, and where the launcher keeps its profiles "
+                 "and settings: one folder for all four games, the install folder's Skylanders at first. Picking "
+                 "another one moves everything there; the old folder is deleted only when you say so.";
+  data.help_de = "Wo die Spiele deine Spielst\xC3\xA4nde, Erfolge und Figuren ablegen und Core of Light seine Profile und "
+                 "Einstellungen: ein Ordner f\xC3\xBCr alle vier Spiele, zuerst Skylanders im Installationsordner. Ein "
+                 "anderer Ordner nimmt alles mit; der alte wird erst gel\xC3\xB6scht, wenn du es sagst.";
+#endif
   data.type = "action";
   {
     std::string en, de;
@@ -285,6 +312,7 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
     data.options = {{"", en, de}};
   }
   page.settings.push_back(std::move(data));
+#ifndef __ANDROID__
   // A button: portable data on or off (#47), the data folder and the games folder next to the
   // launcher (skylanders-portal data_folder.h PortableFolder), moved there or back. Not the ZIP
   // launcher (portable.h), whose data stays in Documents.
@@ -310,6 +338,7 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
     portable.options = {{"", en, de}};
   }
   page.settings.push_back(std::move(portable));
+#endif
   // Two buttons: everything that's the player's into one file on the desktop, and back on a new PC
   // (data_transfer.h, #40).
   GameSetting export_data;
@@ -325,6 +354,17 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                         "(die kommen wieder).";
   export_data.type = "action";
   export_data.options = {{"", "To the desktop", "Auf den Desktop"}};
+#ifdef __ANDROID__
+  // The "desktop" is the Download folder there (android_jni.cpp sets XDG_DESKTOP_DIR).
+  export_data.help_en = "For a new device: your figures, saves (with their copies), achievements, profiles, the "
+                        "launcher's settings and each game's settings in one file in the Download folder. Not in it: "
+                        "the games (set them up from your discs again) and the pictures (they come again).";
+  export_data.help_de = "F\xC3\xBCr ein neues Ger\xC3\xA4t: deine Figuren, Spielst\xC3\xA4nde (mit ihren Kopien), "
+                        "Erfolge, Profile, die Einstellungen von Core of Light und jedes Spiels in einer Datei im "
+                        "Download-Ordner. Nicht drin: die Spiele (richte sie wieder von deinen Discs ein) und die "
+                        "Bilder (die kommen wieder).";
+  export_data.options = {{"", "To Download", "In den Download-Ordner"}};
+#endif
   page.settings.push_back(std::move(export_data));
   // A button: one game's saves into a file (#161: a save for a friend, or for the Deck); the game and
   // the figures are picked next (LauncherUi::DrawExportGame).
@@ -339,6 +379,15 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                         "oder deinen anderen PC. Du w\xC3\xA4hlst gleich das Spiel und ob deine Figuren mitkommen. "
                         "\xE2\x80\x9EMeine Daten importieren\xE2\x80\x9C nimmt die Datei: Dort werden die "
                         "Spielst\xC3\xA4nde des Spiels erst gesichert und dann ersetzt.";
+#ifdef __ANDROID__
+  export_game.help_en = "One game's saves in a file in the Download folder, for a friend or your other device. You "
+                        "pick the game next, and whether your figures come along. \"Import my data\" takes the file: "
+                        "there that game's saves are copied into the backups first and then replaced.";
+  export_game.help_de = "Die Spielst\xC3\xA4nde eines Spiels in einer Datei im Download-Ordner, f\xC3\xBCr einen Freund "
+                        "oder dein anderes Ger\xC3\xA4t. Du w\xC3\xA4hlst gleich das Spiel und ob deine Figuren "
+                        "mitkommen. \xE2\x80\x9EMeine Daten importieren\xE2\x80\x9C nimmt die Datei: Dort werden die "
+                        "Spielst\xC3\xA4nde des Spiels erst gesichert und dann ersetzt.";
+#endif
   export_game.type = "action";
   export_game.options = {{"", "Choose the game", "Spiel w\xC3\xA4hlen"}};
   page.settings.push_back(std::move(export_game));
@@ -358,6 +407,7 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
   import_data.type = "action";
   import_data.options = {{"", "Choose the file", "Datei w\xC3\xA4hlen"}};
   page.settings.push_back(std::move(import_data));
+#ifndef __ANDROID__
   // A button: Imaginators figures from a folder (figure_import.h, #34), checked by the game itself.
   GameSetting import;
   import.cvar = "import_im_figures";
@@ -443,6 +493,7 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
     wiiu.options = {{"", "Add", "Hinzuf\xC3\xBCgen"}};
     page.settings.push_back(std::move(wiiu));
   }
+#endif
   // The games' updates without asking (#27, the owner's wish: on unless someone wants to keep a version).
   page.settings.push_back(Switch(
       "auto_update_games", "Update games by themselves", "Spiele automatisch aktualisieren",
@@ -478,6 +529,13 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                    "ein paar Angaben zum PC (Windows, Prozessor, Arbeitsspeicher, Grafikkarte) in eine "
                    "Textdatei auf dem Desktop. Dein Windows-Benutzername und der Name des PCs werden "
                    "entfernt. Schick sie mit und schreib dazu, was passiert ist.";
+#ifdef __ANDROID__
+  report.help_en = "Packs the latest logs and settings of every game and of the launcher, and a few facts about this "
+                   "device, into one text file in the Download folder. Send it along with what happened.";
+  report.help_de = "Packt die letzten Logs und Einstellungen aller Spiele und von Core of Light sowie ein paar Angaben "
+                   "zum Ger\xC3\xA4t in eine Textdatei im Download-Ordner. Schick sie mit und schreib dazu, was "
+                   "passiert ist.";
+#endif
   report.type = "action";
   report.options = {{"", "Make the report", "Bericht erstellen"}};
   page.settings.push_back(report);

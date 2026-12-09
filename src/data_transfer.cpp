@@ -258,16 +258,16 @@ void DataTransfer::StartExport(const std::vector<Found>& games, bool german) {
     if (ok) fs::rename(temp, file, ec);
     if (!ok || ec) {
       fs::remove(temp, ec);
-      summary = german ? "Der Export hat nicht geklappt (der Desktop ist nicht beschreibbar?)."
-                       : "The export didn't work (can't write to the desktop?).";
+      summary = german ? "Der Export hat nicht geklappt (" COL_THE_DESKTOP_DE " ist nicht beschreibbar?)."
+                       : "The export didn't work (can't write to " COL_THE_DESKTOP_EN "?).";
       HubWarn("data export: failed");
     } else {
       written = file;
       char line[300];
       const std::u8string name = file.filename().u8string();
       std::snprintf(line, sizeof(line),
-                    german ? "Auf dem Desktop: %s (%zu Figuren, %zu Spielst\xC3\xA4nde und mehr, %zu Spiel-Einstellungen)."
-                           : "On the desktop: %s (%zu figures, %zu saves and more, %zu games' settings).",
+                    german ? COL_ON_DESKTOP_DE ": %s (%zu Figuren, %zu Spielst\xC3\xA4nde und mehr, %zu Spiel-Einstellungen)."
+                           : COL_ON_DESKTOP_EN ": %s (%zu figures, %zu saves and more, %zu games' settings).",
                     reinterpret_cast<const char*>(name.c_str()), figures, saves, settings.size());
       summary = line;
     }
@@ -345,8 +345,8 @@ void DataTransfer::StartExportGame(size_t game, const Found& found, bool figures
         summary = std::string(german ? info.name_de : info.name_en) +
                   (german ? " hat noch keine Spielst\xC3\xA4nde." : " has no saves yet.");
       } else {
-        summary = german ? "Der Export hat nicht geklappt (der Desktop ist nicht beschreibbar?)."
-                         : "The export didn't work (can't write to the desktop?).";
+        summary = german ? "Der Export hat nicht geklappt (" COL_THE_DESKTOP_DE " ist nicht beschreibbar?)."
+                         : "The export didn't work (can't write to " COL_THE_DESKTOP_EN "?).";
         HubWarn("data export of one game: failed");
       }
     } else {
@@ -354,8 +354,8 @@ void DataTransfer::StartExportGame(size_t game, const Found& found, bool figures
       char line[400];
       const std::u8string name = file.filename().u8string();
       std::snprintf(line, sizeof(line),
-                    german ? "Auf dem Desktop: %s (%zu Spielst\xC3\xA4nde%s)."
-                           : "On the desktop: %s (%zu saves%s).",
+                    german ? COL_ON_DESKTOP_DE ": %s (%zu Spielst\xC3\xA4nde%s)."
+                           : COL_ON_DESKTOP_EN ": %s (%zu saves%s).",
                     reinterpret_cast<const char*>(name.c_str()), saves,
                     figure_files ? (german ? " und deine Figuren" : " and your figures") : "");
       summary = line;
