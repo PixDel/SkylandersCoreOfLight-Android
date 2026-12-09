@@ -342,6 +342,20 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   check.options = {{"", "Check", "Pr\xC3\xBC" "fen"}};
   if (!out->pages.empty()) out->pages.front().settings.push_back(std::move(check));
 #ifdef __ANDROID__
+  // Core of Light for Android: the game's package put in again (the newest there is, as an update), when its code
+  // is damaged or was installed from a test build of the same version.
+  GameSetting reinstall;
+  reinstall.cvar = "reinstall_game";
+  reinstall.en = "Reinstall game";
+  reinstall.de = "Spiel neu installieren";
+  reinstall.help_en = "Puts the game's code in again from its newest package (downloaded from GitHub if it isn't "
+                      "here), as an update does. Saves, figures, the disc and the settings stay.";
+  reinstall.help_de = "Spielt den Code des Spiels noch einmal aus seinem neuesten Paket ein (von GitHub geladen, "
+                      "wenn es nicht da ist), wie ein Update. Spielst\xC3\xA4nde, Figuren, Disc und Einstellungen "
+                      "bleiben.";
+  reinstall.type = "action";
+  reinstall.options = {{"", "Reinstall", "Neu installieren"}};
+  if (!out->pages.empty()) out->pages.front().settings.push_back(std::move(reinstall));
   // Core of Light for Android: the game removed again, its saves and the figures kept (games.h RemoveGame).
   GameSetting remove;
   remove.cvar = "remove_game";

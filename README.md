@@ -100,6 +100,9 @@ Each is an Android port of tsapZ's recompilation of the game. Their repositories
 their releases hold the game package that Core of Light downloads. SuperChargers and Imaginators, which the PC
 version also has, aren't on Android.
 
+**Reinstalling a game:** in its settings (Graphics, second to last row) **Reinstall game** looks on GitHub for its
+newest package and puts its code in again, as an update does; saves, figures, the disc and the settings stay.
+
 **Removing a game:** in its settings (Graphics, last row) **Remove game** frees its space. Your Skylanders always
 stay; you are asked whether its saves stay too (yes, unless you say otherwise). Install it again any time.
 
@@ -131,7 +134,8 @@ settings → Graphics driver** puts another one in for all four games, from thei
 Before a driver is used, Core of Light checks that your Android has every function it calls: Mr. Purple's T29,
 for example, needs Android 16 and is turned down on an Android 13 device. If a driver still doesn't load, the
 game says so when it starts (it then runs on Qualcomm's driver and draws wrong), and the driver row says
-**doesn't load!** until you choose another one.
+**doesn't load!** until you choose another one. A game package from before it said so itself is watched by Core of
+Light: if the driver isn't loaded 45 seconds into the game, the same message comes up.
 
 ## Controls
 

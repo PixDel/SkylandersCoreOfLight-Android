@@ -2977,6 +2977,7 @@ void LauncherUi::UpdateReleases() {
                   8.0);
       }
     }
+    ReinstallPending();
     return;
   }
   {
@@ -3016,6 +3017,28 @@ void LauncherUi::UpdateReleases() {
                         : "No new update: everything is up to date (Core of Light " COREOFLIGHT_VERSION ")");
     }
   }
+  ReinstallPending();
+}
+
+// "Spiel neu installieren" waits for a fresh look at GitHub (the last one may be hours old and miss the newest
+// package), then puts in the newest there is; with no answer, the newest known.
+void LauncherUi::ReinstallPending() {
+  if (reinstall_after_check_ < 0) return;
+  const size_t game = size_t(std::exchange(reinstall_after_check_, -1));
+  if (game >= found_.size() || found_[game].exe.empty()) return;
+  const std::string name = german_ ? AllGames()[game].name_de : AllGames()[game].name_en;
+  // The check found it newer and the automatic update took it (UpdateReleases): that puts it in already.
+  if (BeingUpdated(game) || (install_process_ && install_game_ == game)) {
+    HubLog("install: " + std::string(AllGames()[game].name_en) + " reinstall: its update puts it in already");
+    return;
+  }
+  if (install_process_|| Downloading() || BeingUpdated(game) || game >= setups_.size() || setups_[game].empty() ||
+      !BeginInstall(game, true)) {
+    ShowToast(name + (german_ ? ": Neu installieren lie\xC3\x9F sich nicht starten" : ": could not start the reinstall"), 8.0);
+    return;
+  }
+  HubLog("install: " + std::string(AllGames()[game].name_en) + " reinstalled from " + PathUtf8(setups_[game].filename()));
+  ShowToast(name + (german_ ? " wird neu installiert: " : " is being reinstalled: ") + SetupVersion(AllGames()[game], setups_[game]), 8.0);
 }
 
 void LauncherUi::ShowToast(const std::string& text, double seconds) {
@@ -4260,6 +4283,32 @@ bool LauncherUi::DrawScreens(float width, float height) {
                                       : "Wait for the install or the disc import to end first");
       } else {
         ask_remove_ = int(settings_game_);
+      }
+    }
+    // "Spiel neu installieren": the newest package over the game, as an update (BeginInstall downloads it first
+    // when it isn't here); the progress shows on the start screen.
+    if (game_action == "reinstall_game" && settings_game_ < found_.size()) {
+      const size_t game = settings_game_;
+      if (install_process_ || Downloading() || import_.running() || BeingUpdated(game)) {
+        settings_.ShowMessage(german_ ? "Erst die laufende Installation bzw. das Einlesen abwarten"
+                                      : "Wait for the running install or the disc import to end first");
+      } else if (!Offline()) {
+        // The newest package first (ReinstallPending, once GitHub answered).
+        reinstall_after_check_ = int(game);
+        if (!work_->checking.load()) StartUpdateCheck(false, "a reinstall of " + std::string(AllGames()[game].name_en));
+        settings_.ShowMessage(german_ ? "Sucht das neueste Paket, dann wird neu installiert ..."
+                                      : "Looking for the newest package, then it's reinstalled ...");
+      } else if (game >= setups_.size() || setups_[game].empty()) {
+        settings_.ShowMessage(german_ ? "Kein Paket f\xC3\xBCr dieses Spiel gefunden"
+                                      : "No package found for this game");
+      } else if (BeginInstall(game, true)) {
+        HubLog("install: " + std::string(AllGames()[game].name_en) + " reinstalled from " +
+               PathUtf8(setups_[game].filename()));
+        settings_.ShowMessage(german_ ? "Wird neu installiert: " + SetupVersion(AllGames()[game], setups_[game])
+                                      : "Being reinstalled: " + SetupVersion(AllGames()[game], setups_[game]));
+      } else {
+        settings_.ShowMessage(german_ ? "Die Installation lie\xC3\x9F sich nicht starten"
+                                      : "Could not start the install");
       }
     }
 #endif

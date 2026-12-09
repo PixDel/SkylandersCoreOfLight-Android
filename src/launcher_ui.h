@@ -210,6 +210,8 @@ class LauncherUi {
   void RequestUpdateCheck(const std::string& why);
   double last_requested_check_ = -1.0e9;
   void UpdateReleases();
+  void ReinstallPending();  // "Spiel neu installieren", once the check it started ended
+  int reinstall_after_check_ = -1;
   void ApplyReleases();
   // Installs (or updates) a game from setups_: at once from a file that is there, else once it is
   // downloaded. False if it can't (no setup, or an install or download already running).

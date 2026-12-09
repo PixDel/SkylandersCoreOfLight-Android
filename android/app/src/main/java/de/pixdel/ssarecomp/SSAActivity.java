@@ -42,6 +42,7 @@ public class SSAActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         preferDisplayRate(displayRate());
         if (secondScreenWanted()) secondScreen = new SecondScreen(this);
+        watchDriver();
         if (mLayout != null) {
             mLayout.addView(new TouchOverlayView(this), new android.view.ViewGroup.LayoutParams(
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
@@ -188,11 +189,8 @@ public class SSAActivity extends SDLActivity {
         args.add("--gpu_backend=vulkan");
         // Mesa Turnip (MIT) for Adreno GPUs (Qualcomm's own driver draws the 3D scene flat): the one Core of Light
         // downloaded or took from a file into files/drivers (src/drivers.h). The game says it if it doesn't load.
-        File drivers = new File(getFilesDir(), "drivers");
-        File[] custom = drivers.listFiles((d, n) -> n.endsWith(".so"));
-        if (custom != null && custom.length > 0 && isAdreno() && android.os.Build.VERSION.SDK_INT >= 30) {
-            args.add("--vulkan_driver_custom=" + custom[0].getAbsolutePath());
-        }
+        File driver = driverFile();
+        if (driver != null) args.add("--vulkan_driver_custom=" + driver.getAbsolutePath());
         // The launcher's arguments, each whole ("argv": a profile's name holds spaces), then more by hand ("args").
         String[] argv = getIntent() != null ? getIntent().getStringArrayExtra("argv") : null;
         if (argv != null) java.util.Collections.addAll(args, argv);
@@ -202,6 +200,132 @@ public class SSAActivity extends SDLActivity {
         }
         Log.i(TAG, "arguments: " + args);
         return args.toArray(new String[0]);
+    }
+
+    /** The driver Core of Light installed into files/drivers (src/drivers.h), on an Adreno with Android 11+; else null. */
+    private File driverFile() {
+        if (!isAdreno() || android.os.Build.VERSION.SDK_INT < 30) return null;
+        File[] custom = new File(getFilesDir(), "drivers").listFiles((d, n) -> n.endsWith(".so"));
+        return custom != null && custom.length > 0 ? custom[0] : null;
+    }
+
+    private final long startedAt = System.currentTimeMillis();
+
+    /**
+     * Whether the driver really loaded, seen from here, so that a game package from before the game said it itself
+     * (rexglue's ReportAndroidDriver) says it too: the game copies the driver to files/gpu_driver and loads it from
+     * there when it makes its Vulkan instance, in its first seconds. Loaded: the note load_failed.txt goes. Not loaded
+     * after 45 s in front: the note is written and the player told, unless the game did both on this start already.
+     * Nothing when the game is set to the system's driver or only lists its settings (--settings_schema).
+     */
+    private void watchDriver() {
+        final File driver = driverFile();
+        if (driver == null || argsHold("settings_schema") || argsHold("vulkan_driver=")) return;
+        final String choice = configValue("vulkan_driver_choice");
+        if ("system".equals(choice)) return;
+        final File note = new File(driver.getParentFile(), "load_failed.txt");
+        final String mapped = "/gpu_driver/" + driver.getName();
+        Thread watch = new Thread(() -> {
+            int seen = 0;
+            while (seen < 45) {
+                if (driverMapped(mapped)) {
+                    if (note.delete()) Log.i(TAG, "driver: " + driver.getName() + " loaded, its old note removed");
+                    return;
+                }
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (resumed) seen++;
+            }
+            if (note.isFile() && note.lastModified() >= startedAt - 2000) return;  // the game said it itself
+            String name = driverName(driver);
+            Log.e(TAG, "driver: " + name + " isn't loaded after 45 s; the game runs on the system's");
+            try (java.io.FileWriter out = new java.io.FileWriter(note)) {
+                out.write(name + "\nnot loaded (seen by Core of Light)\n");
+            } catch (java.io.IOException e) {
+                Log.w(TAG, "driver: no note: " + e);
+            }
+            final boolean german = gameIsGerman();
+            final String title = german ? "Grafiktreiber l\u00E4dt nicht" : "Graphics driver doesn't load";
+            final String text = german
+                    ? "Der Grafiktreiber \u201E" + name + "\u201C l\u00E4dt auf diesem Ger\u00E4t nicht. Das Spiel "
+                      + "l\u00E4uft jetzt mit dem Treiber des Systems, der es fehlerhaft zeichnen kann.\n\nW\u00E4hle in "
+                      + "Core of Light unter Launcher-Einstellungen \u2192 Grafiktreiber einen anderen."
+                    : "The graphics driver \u201C" + name + "\u201D doesn't load on this device. The game now runs on "
+                      + "the system's driver, which can draw it wrong.\n\nChoose another one in Core of Light: "
+                      + "Launcher settings \u2192 Graphics driver.";
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                try {
+                    new android.app.AlertDialog.Builder(this).setTitle(title).setMessage(text)
+                            .setPositiveButton("OK", null).show();
+                } catch (Throwable t) {
+                    Log.w(TAG, "driver: no dialog: " + t);
+                }
+            });
+        }, "driver-watch");
+        watch.setDaemon(true);
+        watch.start();
+    }
+
+    private static boolean driverMapped(String suffix) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/self/maps"))) {
+            for (String line; (line = r.readLine()) != null; ) {
+                if (line.endsWith(suffix)) return true;
+            }
+        } catch (java.io.IOException ignored) {
+        }
+        return false;
+    }
+
+    /** The name Core of Light gave the driver (driver.txt beside it, e.g. "Turnip T30"), else its file's. */
+    private static String driverName(File driver) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.FileReader(new File(driver.getParentFile(), "driver.txt")))) {
+            String name = r.readLine();
+            if (name != null && !name.trim().isEmpty()) return name.trim();
+        } catch (java.io.IOException ignored) {
+        }
+        String file = driver.getName();
+        return file.endsWith(".so") ? file.substring(0, file.length() - 3) : file;
+    }
+
+    /** Whether the launcher's or the extra arguments hold this text. */
+    private boolean argsHold(String text) {
+        String[] argv = getIntent() != null ? getIntent().getStringArrayExtra("argv") : null;
+        if (argv != null) {
+            for (String a : argv) {
+                if (a != null && a.contains(text)) return true;
+            }
+        }
+        String extra = extra("args");
+        return extra != null && extra.contains(text);
+    }
+
+    /** A setting's value from the game's settings file (key = "value" or key = value), else null. */
+    private String configValue(String key) {
+        java.util.regex.Pattern line = java.util.regex.Pattern.compile(
+                "^\\s*" + key + "\\s*=\\s*\"?([^\"#]*?)\"?\\s*(#.*)?$");
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(config()))) {
+            for (String l; (l = r.readLine()) != null; ) {
+                java.util.regex.Matcher m = line.matcher(l);
+                if (m.find()) return m.group(1).trim();
+            }
+        } catch (java.io.IOException ignored) {
+        }
+        return null;
+    }
+
+    /** The game's language as its menus have it (user_language 3 = German, or language = german), else the device's. */
+    private boolean gameIsGerman() {
+        String user = configValue("user_language"), language = configValue("language");
+        if ("3".equals(user) || "german".equals(language)) return true;
+        if ((user == null || user.isEmpty()) && (language == null || language.isEmpty() || "auto".equals(language))) {
+            return "de".equals(java.util.Locale.getDefault().getLanguage());
+        }
+        return false;
     }
 
     /** Called by the game (settings menu "quit"): back to the launcher, and this process ends. */
