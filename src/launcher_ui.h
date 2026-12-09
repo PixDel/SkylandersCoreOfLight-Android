@@ -345,8 +345,9 @@ class LauncherUi {
   bool export_game_figures_ = false;
   std::vector<int> export_game_saves_;
   bool ask_one_game_import_ = false;
-  // "Graphics driver" (drivers.h, Android): the built-in Turnip, one of Mr. Purple's builds from GitHub, or one from a
-  // file. The list and the download run on a thread (DriverJob); DrawDriverPicker shows them.
+  // "Graphics driver" (drivers.h, Android): one of Mr. Purple's Turnip builds from GitHub (T30 by itself on the first
+  // start), one from a file, or none. The list and the download run on a thread (DriverJob); DrawDriverPicker shows
+  // them, PollDriverJob takes the result on any screen.
   struct DriverJob {
     std::mutex mutex;
     bool listed = false, answered = false;
@@ -354,9 +355,13 @@ class LauncherUi {
     std::atomic<bool> busy{false};
     std::atomic<float> progress{-1.0f};  // the download, 0..1; -1 while unpacking or not downloading
     std::string working;                 // the driver being put in
-    bool finished = false, ok = false;   // finished: the result waits for the screen
+    bool finished = false, ok = false;   // finished: the result waits for PollDriverJob
+    bool automatic = false;              // the recommended one, downloaded by itself
     std::string error;
   };
+  void PollDriverJob();
+  void StartRecommendedDriver();
+  void MigrateDriverChoice();
   bool DrawDriverPicker(float width, float height);
   void OpenDriverPicker();
   void StartDriverInstall(const DriverRelease* release, const std::filesystem::path& file);

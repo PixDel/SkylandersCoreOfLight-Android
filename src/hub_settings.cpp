@@ -114,8 +114,9 @@ void GamesFolderLabels(std::string& en, std::string& de) {
 
 void DriverLabels(std::string& en, std::string& de) {
   const std::string own = InstalledDriverName();
-  en = own.empty() ? std::string("Built in: ") + kBundledDriverName : own + " (downloaded)";
-  de = own.empty() ? std::string("Eingebaut: ") + kBundledDriverName : own + " (geladen)";
+  const bool failed = !own.empty() && !DriverLoadFailure().empty();
+  en = own.empty() ? std::string("None (the system's)") : failed ? own + ": doesn't load!" : own;
+  de = own.empty() ? std::string("Keiner (der des Systems)") : failed ? own + ": l\xC3\xA4" "dt nicht!" : own;
 }
 
 void DataFolderLabels(std::string& en, std::string& de) {
@@ -508,15 +509,19 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
   driver.cvar = "graphics_driver";
   driver.en = "Graphics driver";
   driver.de = "Grafiktreiber";
-  driver.help_en = "Which Vulkan driver draws all four games. Built in: Mesa Turnip T30 by Mr. Purple, tested on the "
-                   "Ayn Thor. Here you can download another of his builds from GitHub (an older one if a newer "
-                   "draws a game wrong, or a newer one), or take a driver from a file (.zip or .so). It applies from "
-                   "each game's next start; \"Built in\" takes the other one out again.";
-  driver.help_de = "Welcher Vulkan-Treiber alle vier Spiele zeichnet. Eingebaut: Mesa Turnip T30 von Mr. Purple, "
-                   "getestet auf dem Ayn Thor. Hier kannst du eine andere Version von ihm von GitHub laden (eine "
-                   "\xC3\xA4ltere, wenn eine neue ein Spiel falsch zeichnet, oder eine neuere) oder einen Treiber aus "
-                   "einer Datei nehmen (.zip oder .so). Er gilt ab dem n\xC3\xA4" "chsten Start jedes Spiels; "
-                   "\xE2\x80\x9E" "Eingebaut\xE2\x80\x9C nimmt den anderen wieder heraus.";
+  driver.help_en = "Which Vulkan driver draws all four games: Mesa Turnip by Mr. Purple, downloaded from his GitHub. "
+                   "T30 is the tested one (on the Ayn Thor) and comes by itself; here you can take another of his "
+                   "builds (an older one if a newer draws a game wrong, or a newer one), or a driver from a file "
+                   "(.zip or .so). It applies from each game's next start. A driver that doesn't load in a game is "
+                   "said there and marked here; \"None\" leaves the games on the system's driver, which draws their "
+                   "3D scenes wrong.";
+  driver.help_de = "Welcher Vulkan-Treiber alle vier Spiele zeichnet: Mesa Turnip von Mr. Purple, geladen von seinem "
+                   "GitHub. T30 ist der getestete (auf dem Ayn Thor) und kommt von selbst; hier kannst du eine andere "
+                   "Version von ihm nehmen (eine \xC3\xA4ltere, wenn eine neue ein Spiel falsch zeichnet, oder eine "
+                   "neuere) oder einen Treiber aus einer Datei (.zip oder .so). Er gilt ab dem n\xC3\xA4" "chsten Start "
+                   "jedes Spiels. L\xC3\xA4" "dt er in einem Spiel nicht, sagt das Spiel es und er ist hier markiert; "
+                   "\xE2\x80\x9EKeiner\xE2\x80\x9C l\xC3\xA4sst die Spiele beim Treiber des Systems, der ihre 3D-Szenen "
+                   "falsch zeichnet.";
   driver.type = "action";
   {
     std::string en, de;

@@ -3,7 +3,7 @@ plugins {
 }
 
 // Core of Light for Android. The native side (the launcher's libmain.so and libSDL3.so) comes from the CMake build
-// (tools/android/build.ps1 copies it to app/src/main/jniLibs/arm64-v8a, with the Turnip driver the games use);
+// (tools/android/build.ps1 copies it to app/src/main/jniLibs/arm64-v8a; the games' Turnip driver is downloaded by the app);
 // SDL's Java side is the SDL release in thirdparty/SDL, the same the games are built with.
 def sdlJava = "../../thirdparty/SDL/android-project/app/src/main/java"
 
@@ -22,8 +22,8 @@ android {
         applicationId "de.pixdel.coreoflight"
         minSdk 29
         targetSdk 35
-        versionCode 4
-        versionName "0.2.2"
+        versionCode 5
+        versionName "0.2.3"
         ndk { abiFilters "arm64-v8a" }
     }
 

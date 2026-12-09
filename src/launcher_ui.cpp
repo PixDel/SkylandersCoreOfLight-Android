@@ -378,6 +378,14 @@ void LauncherUi::Init(const std::filesystem::path& launcher_dir, ImFont* regular
   if (!Offline()) releases_ = LoadKnownReleases();  // --offline: no release, nothing to download
   Refresh();
   if (!Offline() && UpdateCheckDue()) StartUpdateCheck(false, "the last check is over six hours old");
+#ifdef __ANDROID__
+  // The games' driver: the tested one comes by itself once (drivers.h); games set up with an app that brought one
+  // ("bundled") now take the installed one.
+  MigrateDriverChoice();
+  if (!Offline() && DriverPossibleHere() && InstalledDriverName().empty() && !DriverChoiceMade()) {
+    StartRecommendedDriver();
+  }
+#endif
   else AutoUpdateGames();  // updates the last check found and that weren't installed yet
   // The first-run setup: on a first start with no game there (a friend's PC, not a developer's).
   const bool no_game = std::none_of(found_.begin(), found_.end(), [](const Found& f) { return !f.exe.empty(); });
@@ -1834,6 +1842,7 @@ bool LauncherUi::DrawProfileBadge(float width, float u) {
 }
 
 bool LauncherUi::Draw(float width, float height) {
+  PollDriverJob();
   // The screen this frame will draw, in DrawScreens' order.
   const char* window = starting_                       ? "starting"
                        : hub_update_ && !hub_update_put_off_ ? "hubupdate"
@@ -2280,7 +2289,7 @@ bool LauncherUi::DrawExportGame(float width, float height) {
 // "Graphics driver" (drivers.h): the list of Mr. Purple's builds is asked for once per opening, on a thread.
 void LauncherUi::OpenDriverPicker() {
   driver_picker_ = true;
-  driver_row_ = 0;
+  driver_row_ = -1;  // the one in use, once the list is there
   driver_status_.clear();
   if (driver_job_ && driver_job_->busy) return;  // a download still running: its progress shows
   auto job = std::make_shared<DriverJob>();
@@ -2295,7 +2304,106 @@ void LauncherUi::OpenDriverPicker() {
   }).detach();
 }
 
-// Downloads `release` (or takes `file`) and puts it in as the games' driver; DrawDriverPicker takes the result.
+namespace {
+// Downloads one of Mr. Purple's builds and puts it in (drivers.h), on the job's thread.
+bool DownloadDriver(const DriverRelease& r, std::atomic<float>& progress, std::string& error) {
+  const std::filesystem::path download = DownloadsDir() / r.asset;
+  std::error_code ec;
+  std::filesystem::create_directories(download.parent_path(), ec);
+  bool ok = false;
+  if (!DownloadFile(r.url, download, &progress, nullptr, r.sha256)) {
+    error = "download failed";
+  } else {
+    progress = -1.0f;
+    ok = InstallDriver(download, r.name, error);
+  }
+  std::filesystem::remove(download, ec);
+  return ok;
+}
+}  // namespace
+
+// The tested driver by itself (first start, or an update from an app that brought it along): asked for once it is
+// in, or chosen otherwise; without an answer from GitHub again at the next start.
+void LauncherUi::StartRecommendedDriver() {
+  auto job = std::make_shared<DriverJob>();
+  job->automatic = true;
+  job->working = kRecommendedDriverName;
+  job->busy = true;
+  driver_job_ = job;
+  HubLog(std::string("driver: none installed, downloading ") + kRecommendedDriverName);
+  std::thread([job] {
+    bool answered = false;
+    std::vector<DriverRelease> releases = FetchDriverReleases(30, &answered);
+    std::string error = answered ? std::string("not among Mr. Purple's releases") : std::string("no answer from GitHub");
+    bool ok = false;
+    for (const DriverRelease& r : releases) {
+      if (r.name != kRecommendedDriverName) continue;
+      error.clear();
+      ok = DownloadDriver(r, job->progress, error);
+      break;
+    }
+    if (!ok) HubWarn(std::string("driver: ") + kRecommendedDriverName + ": " + error);
+    std::lock_guard lock(job->mutex);
+    job->releases = std::move(releases);
+    job->answered = answered;
+    job->listed = true;
+    job->ok = ok;
+    job->error = error;
+    job->finished = true;
+    job->busy = false;
+  }).detach();
+}
+
+// A finished download or file, on whatever screen is open.
+void LauncherUi::PollDriverJob() {
+  if (!driver_job_) return;
+  bool finished = false, ok = false, automatic = false;
+  std::string working, error;
+  {
+    std::lock_guard lock(driver_job_->mutex);
+    finished = driver_job_->finished;
+    driver_job_->finished = false;
+    ok = driver_job_->ok;
+    automatic = driver_job_->automatic;
+    working = driver_job_->working;
+    error = driver_job_->error;
+  }
+  if (!finished) return;
+  if (ok) {
+    MarkDriverChoiceMade();
+    ApplyDriverChoice(true);
+    ShowToast(german_ ? working + " zeichnet jetzt alle Spiele, ab ihrem n\xC3\xA4" "chsten Start."
+                      : working + " now draws all games, from their next start.",
+              8.0);
+    driver_picker_ = false;
+    return;
+  }
+  if (automatic) return;  // tried again at the next start; the driver row says there is none
+  if (error.find("newer Android") != std::string::npos) {
+    const size_t open = error.find('(');
+    const std::string what = open == std::string::npos ? std::string() : " " + error.substr(open);
+    driver_status_ = german_ ? working + " braucht ein neueres Android, als dieses Ger\xC3\xA4t hat" + what +
+                                   ". Der bisherige Treiber bleibt."
+                             : working + " needs a newer Android than this device has" + what +
+                                   ". The driver before stays.";
+  } else {
+    driver_status_ = german_ ? "Das hat nicht geklappt (" + error + "). Der bisherige Treiber bleibt."
+                             : "That didn't work (" + error + "). The driver before stays.";
+  }
+}
+
+// Games set up while the app brought a driver of its own say "bundled": the installed one takes its place.
+void LauncherUi::MigrateDriverChoice() {
+  for (Found& f : found_) {
+    if (f.exe.empty()) continue;
+    const auto it = f.settings.find("vulkan_driver_choice");
+    if (it == f.settings.end() || it->second != "bundled") continue;
+    const std::filesystem::path toml = f.exe.parent_path() / (UserDataName(f.exe) + ".toml");
+    if (SetGamesDriverChoice({toml}, true) == 1) it->second = "custom";
+  }
+}
+
+// Downloads `release` (or takes `file`) and puts it in as the games' driver; PollDriverJob takes the result.
 void LauncherUi::StartDriverInstall(const DriverRelease* release, const std::filesystem::path& file) {
   if (!driver_job_) {
     driver_job_ = std::make_shared<DriverJob>();
@@ -2314,20 +2422,15 @@ void LauncherUi::StartDriverInstall(const DriverRelease* release, const std::fil
   driver_status_.clear();
   std::optional<DriverRelease> r;
   if (release) r = *release;
+  {
+    std::lock_guard lock(job->mutex);
+    job->automatic = false;
+  }
   std::thread([job, r, file] {
     std::string error;
     bool ok = false;
     if (r) {
-      const std::filesystem::path download = DownloadsDir() / r->asset;
-      std::error_code ec;
-      std::filesystem::create_directories(download.parent_path(), ec);
-      if (!DownloadFile(r->url, download, &job->progress, nullptr, r->sha256)) {
-        error = "download failed";
-      } else {
-        job->progress = -1.0f;
-        ok = InstallDriver(download, r->name, error);
-      }
-      std::filesystem::remove(download, ec);
+      ok = DownloadDriver(*r, job->progress, error);
     } else {
       ok = InstallDriver(file, {}, error);
     }
@@ -2340,16 +2443,16 @@ void LauncherUi::StartDriverInstall(const DriverRelease* release, const std::fil
   }).detach();
 }
 
-// Every set-up game draws with the own driver (custom) or the built-in one from its next start.
+// Every set-up game draws with the installed driver (custom) or the system's from its next start.
 void LauncherUi::ApplyDriverChoice(bool custom) {
   std::vector<std::filesystem::path> tomls;
   for (Found& f : found_) {
     if (f.exe.empty()) continue;
     tomls.push_back(f.exe.parent_path() / (UserDataName(f.exe) + ".toml"));
-    f.settings["vulkan_driver_choice"] = custom ? "custom" : "bundled";
+    f.settings["vulkan_driver_choice"] = custom ? "custom" : "system";
   }
   const int written = SetGamesDriverChoice(tomls, custom);
-  HubLog("driver: " + std::string(custom ? "custom" : "bundled") + " for " + std::to_string(written) + " game(s)");
+  HubLog("driver: " + std::string(custom ? "custom" : "system") + " for " + std::to_string(written) + " game(s)");
   std::string en, de;
   DriverLabels(en, de);
   hub_screen_.SetActionLabel("graphics_driver", en, de);
@@ -2357,10 +2460,10 @@ void LauncherUi::ApplyDriverChoice(bool custom) {
 
 bool LauncherUi::DrawDriverPicker(float width, float height) {
   const float u = UiScale(width, height);
-  // The thread's state, copied once per frame.
-  bool listed = false, answered = false, busy = false, finished = false, ok = false;
+  // The thread's state, copied once per frame (PollDriverJob takes a finished one).
+  bool listed = false, answered = false, busy = false;
   std::vector<DriverRelease> releases;
-  std::string working, error;
+  std::string working;
   float progress = -1.0f;
   if (driver_job_) {
     std::lock_guard lock(driver_job_->mutex);
@@ -2368,38 +2471,19 @@ bool LauncherUi::DrawDriverPicker(float width, float height) {
     answered = driver_job_->answered;
     releases = driver_job_->releases;
     busy = driver_job_->busy;
-    finished = driver_job_->finished;
-    ok = driver_job_->ok;
     working = driver_job_->working;
-    error = driver_job_->error;
     progress = driver_job_->progress;
-    driver_job_->finished = false;
-  }
-  if (finished) {
-    if (ok) {
-      ApplyDriverChoice(true);
-      ShowToast(german_ ? working + " zeichnet jetzt alle Spiele, ab ihrem n\xC3\xA4" "chsten Start."
-                        : working + " now draws all games, from their next start.",
-                8.0);
-      driver_picker_ = false;
-      return true;
-    }
-    if (const size_t newer = error.find("newer Android"); newer != std::string::npos) {
-      const size_t open = error.find('(');
-      const std::string what = open == std::string::npos ? std::string() : " " + error.substr(open);
-      driver_status_ = german_ ? working + " braucht ein neueres Android, als dieses Ger\xC3\xA4t hat" + what +
-                                     ". Der bisherige Treiber bleibt."
-                               : working + " needs a newer Android than this device has" + what +
-                                     ". The driver before stays.";
-    } else {
-      driver_status_ = german_ ? "Das hat nicht geklappt (" + error + "). Der bisherige Treiber bleibt."
-                               : "That didn't work (" + error + "). The driver before stays.";
-    }
   }
   const std::string own = InstalledDriverName();
+  const std::string failure = own.empty() ? std::string() : DriverLoadFailure();
   const int file_row = 1 + int(releases.size());
   const int rows = file_row + 1;
-  driver_row_ = std::clamp(driver_row_, 0, rows - 1);
+  if (driver_row_ < 0 && (listed || own.empty())) {
+    const auto it = std::find_if(releases.begin(), releases.end(), [&](const DriverRelease& d) { return d.name == own; });
+    driver_row_ = own.empty() ? 0 : it != releases.end() ? 1 + int(it - releases.begin()) : file_row;
+  }
+  const int shown_row = std::max(driver_row_, 0);
+  driver_row_ = std::clamp(driver_row_, -1, rows - 1);
   ImGui::SetNextWindowPos({0, 0});
   ImGui::SetNextWindowSize({width, height});
   ImGui::Begin("driverpicker", nullptr,
@@ -2411,8 +2495,8 @@ bool LauncherUi::DrawDriverPicker(float width, float height) {
   const float row_h = 50 * u;
   const float bw = 900 * u, bh = std::min(height - 40 * u, 250 * u + float(rows) * row_h);
   // As many rows as fit, scrolled so the chosen one shows.
-  const int visible = std::max(1, std::min(rows, int((bh - 236 * u) / row_h)));
-  const int first = std::clamp(driver_row_ - visible + 1, 0, rows - visible);
+  const int visible = std::max(1, std::min(rows, int((bh - 266 * u) / row_h)));
+  const int first = std::clamp(shown_row - visible + 1, 0, rows - visible);
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
   dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
   dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
@@ -2429,15 +2513,15 @@ bool LauncherUi::DrawDriverPicker(float width, float height) {
     const ImVec2 p{a.x + 40 * u, a.y + 140 * u + float(r - first) * row_h}, q{b.x - 40 * u, p.y + row_h - 8 * u};
     const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
     if (over && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) driver_row_ = r;
-    const bool chosen = r == driver_row_;
+    const bool chosen = r == shown_row;
     dl->AddRectFilled(p, q, chosen ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 14 * u);
     if (chosen) dl->AddRect(p, q, kGold, 14 * u, 0, 2 * u);
     std::string label, right;
     bool in_use = false;
     if (r == 0) {
-      label = (german_ ? "Eingebaut: " : "Built in: ") + std::string(kBundledDriverName);
+      label = german_ ? "Keiner: der Treiber des Systems" : "None: the system's driver";
       in_use = own.empty();
-      right = german_ ? "getestet" : "tested";
+      right = german_ ? "zeichnet die 3D-Szenen falsch" : "draws the 3D scenes wrong";
     } else if (r < file_row) {
       const DriverRelease& d = releases[size_t(r - 1)];
       label = d.name;
@@ -2445,13 +2529,18 @@ bool LauncherUi::DrawDriverPicker(float width, float height) {
       char size[32];
       std::snprintf(size, sizeof(size), "%.0f MB", double(d.size) / (1024.0 * 1024.0));
       right = d.date + "  \xC2\xB7  " + size;
+      if (d.name == kRecommendedDriverName) right = (german_ ? "empfohlen, getestet  \xC2\xB7  " : "recommended, tested  \xC2\xB7  ") + right;
     } else {
       label = german_ ? "Aus einer Datei (.zip oder .so)" : "From a file (.zip or .so)";
       in_use = !own.empty() && std::none_of(releases.begin(), releases.end(),
                                             [&](const DriverRelease& d) { return d.name == own; });
       if (in_use) right = own;
     }
-    if (in_use) right = (german_ ? "in Benutzung" : "in use") + (right.empty() ? std::string() : "  \xC2\xB7  " + right);
+    if (in_use && r > 0 && !failure.empty()) {
+      right = (german_ ? "l\xC3\xA4" "dt nicht!" : "doesn't load!") + (right.empty() ? std::string() : "  \xC2\xB7  " + right);
+    } else if (in_use) {
+      right = (german_ ? "in Benutzung" : "in use") + (right.empty() ? std::string() : "  \xC2\xB7  " + right);
+    }
     Text(dl, bold_, 23 * u, {p.x + 24 * u, p.y + 8 * u}, in_use ? kGold : kWhite, label.c_str());
     Text(dl, regular_, 19 * u, {q.x - 24 * u - TextWidth(regular_, 19 * u, right.c_str()), p.y + 11 * u},
          in_use ? kGold : kDim, right.c_str());
@@ -2466,23 +2555,29 @@ bool LauncherUi::DrawDriverPicker(float width, float height) {
                               : (german_ ? "Setze " + working + " ein ..." : "Putting in " + working + " ...");
   } else if (!driver_status_.empty()) {
     status = driver_status_;
+  } else if (!failure.empty()) {
+    status = german_ ? own + " l\xC3\xA4" "dt in den Spielen nicht: sie laufen mit dem Treiber des Systems und zeichnen "
+                       "falsch. W\xC3\xA4hle einen anderen."
+                     : own + " doesn't load in the games: they run on the system's driver and draw wrong. Choose "
+                       "another one.";
   } else if (!listed) {
     status = german_ ? "Frage GitHub nach den Versionen ..." : "Asking GitHub for the versions ...";
   } else if (!answered && releases.empty() && driver_job_) {
-    status = german_ ? "GitHub antwortet nicht (kein Internet?): nur der eingebaute Treiber und eine Datei."
-                     : "No answer from GitHub (no internet?): only the built-in driver and a file.";
+    status = german_ ? "GitHub antwortet nicht (kein Internet?): nur ein Treiber aus einer Datei."
+                     : "No answer from GitHub (no internet?): only a driver from a file.";
   }
-  if (!status.empty()) Text(dl, regular_, 19 * u, {a.x + 40 * u, b.y - 82 * u}, busy ? kGold : kDim, status.c_str(), bw - 80 * u);
+  const ImU32 status_color = busy ? kGold : !failure.empty() && driver_status_.empty() ? Rgba(240, 110, 100) : kDim;
+  if (!status.empty()) Text(dl, regular_, 19 * u, {a.x + 40 * u, b.y - 112 * u}, status_color, status.c_str(), bw - 80 * u);
   ButtonHint(dl, bold_, 22 * u, {a.x + 40 * u, b.y - 44 * u}, "A", Rgba(70, 170, 70), german_ ? "W\xC3\xA4hlen" : "Choose");
   ButtonHint(dl, bold_, 22 * u, {a.x + 250 * u, b.y - 44 * u}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
   ImGui::End();
   if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp) ||
       ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
-    driver_row_ = (driver_row_ + rows - 1) % rows;
+    driver_row_ = (shown_row + rows - 1) % rows;
   }
   if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown) ||
       ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
-    driver_row_ = (driver_row_ + 1) % rows;
+    driver_row_ = (shown_row + 1) % rows;
   }
   if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     driver_picker_ = false;  // a running download goes on; its result comes when the screen opens again
@@ -2493,14 +2588,14 @@ bool LauncherUi::DrawDriverPicker(float width, float height) {
     return true;
   }
   if (busy) return true;
+  driver_row_ = std::max(driver_row_, 0);
   if (driver_row_ == 0) {
-    if (!own.empty()) {
-      RemoveDriver();
-      ApplyDriverChoice(false);
-    }
-    ShowToast(german_ ? std::string("Alle Spiele zeichnen mit dem eingebauten ") + kBundledDriverName + "."
-                      : std::string("All games draw with the built-in ") + kBundledDriverName + ".",
-              6.0);
+    RemoveDriver();
+    ApplyDriverChoice(false);
+    MarkDriverChoiceMade();  // not downloaded by itself again
+    ShowToast(german_ ? "Die Spiele laufen mit dem Treiber des Systems, der ihre 3D-Szenen falsch zeichnet."
+                      : "The games run on the system's driver, which draws their 3D scenes wrong.",
+              8.0);
     driver_picker_ = false;
   } else if (driver_row_ < file_row) {
     StartDriverInstall(&releases[size_t(driver_row_ - 1)], {});

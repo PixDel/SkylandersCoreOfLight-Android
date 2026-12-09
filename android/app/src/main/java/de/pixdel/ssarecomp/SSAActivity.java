@@ -186,14 +186,13 @@ public class SSAActivity extends SDLActivity {
         }
         args.add("--config_file=" + config().getAbsolutePath());
         args.add("--gpu_backend=vulkan");
-        // Mesa Turnip (MIT) for Adreno GPUs, once in the app (Qualcomm's own driver draws the 3D scene flat).
-        File bundled = new File(getApplicationInfo().nativeLibraryDir, "libvulkan_turnip.so");
-        if (bundled.isFile() && isAdreno() && android.os.Build.VERSION.SDK_INT >= 30) {
-            args.add("--vulkan_driver_bundled=" + bundled.getAbsolutePath());
-        }
+        // Mesa Turnip (MIT) for Adreno GPUs (Qualcomm's own driver draws the 3D scene flat): the one Core of Light
+        // downloaded or took from a file into files/drivers (src/drivers.h). The game says it if it doesn't load.
         File drivers = new File(getFilesDir(), "drivers");
         File[] custom = drivers.listFiles((d, n) -> n.endsWith(".so"));
-        if (custom != null && custom.length > 0) args.add("--vulkan_driver_custom=" + custom[0].getAbsolutePath());
+        if (custom != null && custom.length > 0 && isAdreno() && android.os.Build.VERSION.SDK_INT >= 30) {
+            args.add("--vulkan_driver_custom=" + custom[0].getAbsolutePath());
+        }
         // The launcher's arguments, each whole ("argv": a profile's name holds spaces), then more by hand ("args").
         String[] argv = getIntent() != null ? getIntent().getStringArrayExtra("argv") : null;
         if (argv != null) java.util.Collections.addAll(args, argv);

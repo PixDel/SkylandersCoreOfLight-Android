@@ -1,5 +1,6 @@
 #include "drivers.h"
 
+#include <cctype>
 #include <fstream>
 #include <regex>
 #include <sstream>
@@ -9,7 +10,9 @@
 #include "platform.h"
 #include "zip_extract.h"
 #ifdef __ANDROID__
+#include <android/api-level.h>
 #include <dlfcn.h>
+#include <sys/system_properties.h>
 
 #include "android/android_jni.h"
 #endif
@@ -19,7 +22,8 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr const char* kNameFile = "driver.txt";  // the own driver's name, beside its .so
+constexpr const char* kNameFile = "driver.txt";        // the driver's name, beside its .so
+constexpr const char* kFailedFile = "load_failed.txt";  // a game's note that it didn't load (rexglue)
 
 bool IsElf(const fs::path& file) {
   std::ifstream in(file, std::ios::binary);
@@ -120,6 +124,49 @@ fs::path DriversDir() {
 #endif
 }
 
+std::string DriverLoadFailure() {
+  const fs::path dir = DriversDir();
+  if (dir.empty()) return {};
+  std::string text = ReadText(dir / kFailedFile);
+  // "<name>\n<why>\n": the why.
+  const size_t line = text.find('\n');
+  if (line != std::string::npos) text = text.substr(line + 1);
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+  if (text.empty() && fs::exists(dir / kFailedFile)) text = "?";
+  return text;
+}
+
+bool DriverPossibleHere() {
+#ifdef __ANDROID__
+  // As SSAActivity.isAdreno: the SoC's maker, else the board's names.
+  auto prop = [](const char* key) {
+    char value[PROP_VALUE_MAX] = "";
+    __system_property_get(key, value);
+    std::string s = value;
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+  };
+  if (android_get_device_api_level() < 30) return false;
+  const std::string soc = prop("ro.soc.manufacturer");
+  if (soc == "qti" || soc.find("qualcomm") != std::string::npos) return true;
+  const std::string hw = prop("ro.hardware") + " " + prop("ro.product.board") + " " + prop("ro.board.platform");
+  return std::regex_search(hw, std::regex("qcom|qualcomm|sm[0-9]|kalama|pineapple|sun|taro|lahaina"));
+#else
+  return false;
+#endif
+}
+
+bool DriverChoiceMade() {
+  const fs::path dir = DriversDir();
+  std::error_code ec;
+  return !dir.empty() && fs::exists(fs::path(dir).concat(".chosen"), ec);
+}
+
+void MarkDriverChoiceMade() {
+  const fs::path dir = DriversDir();
+  if (!dir.empty()) std::ofstream(fs::path(dir).concat(".chosen")) << "1\n";
+}
+
 std::string InstalledDriverName() {
   const fs::path dir = DriversDir();
   std::error_code ec;
@@ -216,14 +263,14 @@ void RemoveDriver() {
   if (dir.empty()) return;
   std::error_code ec;
   fs::remove_all(dir, ec);
-  HubLog("driver: own driver removed, the games use the built-in one");
+  HubLog("driver: removed, the games use the system's");
 }
 
 int SetGamesDriverChoice(const std::vector<fs::path>& tomls, bool custom) {
   int written = 0;
   for (const fs::path& toml : tomls) {
     // The game's own category for it (rexglue vulkan_instance.cpp); the TOML's headers are only grouping.
-    if (WriteGameSetting(toml, "UI/Vulkan", "vulkan_driver_choice", "string", custom ? "custom" : "bundled")) {
+    if (WriteGameSetting(toml, "UI/Vulkan", "vulkan_driver_choice", "string", custom ? "custom" : "system")) {
       ++written;
     } else {
       HubWarn("driver: could not write vulkan_driver_choice into " + PathUtf8(toml));

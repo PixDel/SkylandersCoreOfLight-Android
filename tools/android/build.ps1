@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
 Core of Light for Android: builds the launcher's native side (out/build/android-arm64: libmain.so and libSDL3.so) with
-the NDK, copies it with libc++_shared.so and the Turnip driver the games use into android/app/src/main/jniLibs, the
+the NDK, copies it with libc++_shared.so into android/app/src/main/jniLibs (the games' Turnip driver is downloaded by
+the app, src/drivers.h), the
 fonts and the license notices (tsapZ's MIT license and the third-party ones) into the app's assets, and runs
 Gradle's assembleDebug (assembleRelease with -Release). -Package also writes the release asset the app's own update
 looks for, dist/CoreOfLight-<versionName>-android-arm64.apk (an update installs only when it is signed with the same
@@ -15,7 +16,6 @@ param(
     [string]$Sdk = "$env:USERPROFILE\Android\sdk",
     [string]$Gradle = "$env:USERPROFILE\Android\gradle-8.9\bin\gradle.bat",
     [string]$JavaHome = "",
-    [string]$Driver = "C:\dev\tools\turnip\T30\vulkan.purple.so",
     [switch]$Release,
     [switch]$Install,
     [switch]$Package
@@ -44,9 +44,8 @@ Copy-Item (Join-Path $BuildDir "libmain.so") $JniDir -Force
 Copy-Item (Join-Path $BuildDir "libbinkvideo.so") $JniDir -Force
 Copy-Item (Join-Path $BuildDir "SDL\libSDL3.so") $JniDir -Force
 Copy-Item (Join-Path $Ndk "toolchains\llvm\prebuilt\windows-x86_64\sysroot\usr\lib\aarch64-linux-android\libc++_shared.so") $JniDir -Force
-# Mesa Turnip (MIT) for the games on Adreno GPUs: once in the app, not in every game package.
-if (Test-Path $Driver) { Copy-Item $Driver (Join-Path $JniDir "libvulkan_turnip.so") -Force }
-else { Write-Warning "Turnip driver not found ($Driver): the games use the system driver" }
+# No driver in the app any more: it downloads Mr. Purple's Turnip itself (src/drivers.h). One left from an older build goes.
+Remove-Item (Join-Path $JniDir "libvulkan_turnip.so") -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force (Join-Path $Assets "fonts") | Out-Null
 Copy-Item (Join-Path $Root "fonts\*") (Join-Path $Assets "fonts") -Force
 # The notices of everything in the APK: Core of Light's MIT license (tsapZ) and the code built into it.
@@ -63,8 +62,7 @@ Copy-Item (Join-Path $Root "fonts\OFL.txt") (Join-Path $Licenses "fonts-OFL.txt"
 Copy-Item (Join-Path $Root "thirdparty\FFmpeg\COPYING.LGPLv2.1") (Join-Path $Licenses "FFmpeg-LGPL-2.1.txt") -Force
 "libbinkvideo.so: FFmpeg 4.4 (https://ffmpeg.org, source: https://github.com/wmarti/FFmpeg) with Paul B Mahol's Bink 2 decoder (ffmpeg-devel, 2022-06-01), LGPL 2.1 or later; see FFmpeg-LGPL-2.1.txt" |
     Set-Content -Encoding ascii (Join-Path $Licenses "FFmpeg.txt")
-"Mesa Turnip (libvulkan_turnip.so): MIT license, https://docs.mesa3d.org/license.html" |
-    Set-Content -Encoding ascii (Join-Path $Licenses "turnip.txt")
+Remove-Item (Join-Path $Licenses "turnip.txt") -ErrorAction SilentlyContinue
 
 if (-not $JavaHome) {
     $JavaHome = (Get-ChildItem "$env:USERPROFILE\Android" -Directory -Filter 'jdk-17*' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
