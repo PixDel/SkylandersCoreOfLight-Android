@@ -117,6 +117,19 @@ void Button(ImDrawList* dl, ImFont* bold, float u, float x, float y, float w, co
   Text(dl, bold, 22 * u, {x + (w - TextWidth(bold, 22 * u, label)) * 0.5f, y + 10 * u}, col, label);
 }
 
+// A disc already in the game's own folder (a game set up before and found again, e.g. after the app's data was
+// cleared): nothing to copy, so it wins over an ISO of the same game and needs no room.
+bool InPlace(size_t game, const fs::path& disc) {
+#ifdef __ANDROID__
+  std::error_code ec;
+  return !disc.empty() && game < AllGames().size() && fs::equivalent(disc, InstallFolder(AllGames()[game]) / "rom", ec);
+#else
+  (void)game;
+  (void)disc;
+  return false;
+#endif
+}
+
 }  // namespace
 
 void SetupScreen::Init(ImFont* regular, ImFont* bold, bool german) {
@@ -271,7 +284,8 @@ void SetupScreen::TakeSearchResults() {
       pick_for_ = -1;
       continue;
     }
-    if (!r.disc.empty() || r.state == State::kReady) continue;
+    if (r.state == State::kReady) continue;
+    if (!r.disc.empty() && !(r.automatic && InPlace(size_t(d.game), d.disc) && !InPlace(size_t(d.game), r.disc))) continue;
     r.disc = d.disc;
     r.bytes = d.bytes;
     r.state = State::kFound;
@@ -298,8 +312,9 @@ void SetupScreen::AddDisc(const std::filesystem::path& disc) {
 
 uint64_t SetupScreen::NeededBytes() const {
   uint64_t bytes = 0;
-  for (const Row& r : rows_) {
-    if (r.chosen) bytes += r.bytes + kInstallBytes;
+  for (size_t i = 0; i < rows_.size(); ++i) {
+    const Row& r = rows_[i];
+    if (r.chosen) bytes += (InPlace(i, r.disc) ? 0 : r.bytes) + kInstallBytes;
   }
   return bytes ? bytes + kSpareBytes : 0;
 }
@@ -426,7 +441,18 @@ void SetupScreen::DrawWelcome(float width, float height) {
 #endif
   } else if (selected_ == 2 && Accept()) {
 #ifdef __ANDROID__
-    if (!roots_.empty()) job_ = {Job::Kind::kSetInstallRoot, 0, roots_[size_t(root_)]};
+    if (!roots_.empty()) {
+      job_ = {Job::Kind::kSetInstallRoot, 0, roots_[size_t(root_)]};
+      // Games set up in this folder before (the app's data cleared, a new device with the same card): their discs
+      // in Games/<game>/rom are found at once, without searching the whole device.
+      const fs::path games = roots_[size_t(root_)] / "Games";
+      std::error_code ec;
+      if (!search_ && fs::is_directory(games, ec)) {
+        search_ = StartDiscSearch({{games, 2}});
+        taken_ = 0;
+        nearby_ = false;
+      }
+    }
 #endif
     page_ = Page::kDiscs;
     selected_ = 0;
