@@ -183,6 +183,8 @@ std::filesystem::path InstallRootFile();
 // settings and every figure stay, so a game installed again (or another one) goes on with the same Skylanders (Core
 // of Light for Android, the owner's wish). Refused while a game runs. False with `error` when nothing was removed.
 bool RemoveGame(size_t game, const Found& found, std::string& error, bool german = false);
+// Android: deletes what a removal left behind when the app was closed during it (a game's "rom.removing").
+void FinishRemovals();
 // Why the last install of `game` stopped, from its setup log ("ROM: ..." lines and the like);
 // empty if the log says nothing.
 std::string GameInstallError(size_t game);

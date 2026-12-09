@@ -822,6 +822,27 @@ fs::path KeptSettingsFile(const Game& game) {
 fs::path InstallRootFile() { return android::FilesDir() / "install_root.txt"; }
 #endif
 
+void FinishRemovals() {
+#ifdef __ANDROID__
+  // A removed game's disc copy is deleted in the background (RemoveGame); when the app was closed meanwhile, the rest
+  // ("rom.removing", up to 8 GB) is still there. Deleted now, in the background again.
+  std::vector<fs::path> left;
+  std::error_code ec;
+  for (const Game& g : AllGames()) {
+    const fs::path trash = WithPathSuffix(InstallFolder(g) / "rom", ".removing");
+    if (fs::is_directory(trash, ec)) left.push_back(trash);
+  }
+  if (left.empty()) return;
+  std::thread([left] {
+    for (const fs::path& trash : left) {
+      std::error_code e;
+      fs::remove_all(trash, e);
+      HubLog("remove: deleted what was left of " + PathUtf8(trash) + (e ? " (" + e.message() + ")" : std::string()));
+    }
+  }).detach();
+#endif
+}
+
 bool RemoveGame(size_t game, const Found& found, std::string& error, bool german) {
 #ifdef __ANDROID__
   if (game >= kGames.size()) return false;

@@ -372,6 +372,7 @@ void LauncherUi::Init(const std::filesystem::path& launcher_dir, ImFont* regular
   old_data_ = OldDataToDelete();
   // Today's copy of the whole data folder, in the background (saves.h DailyBackup).
   if (hub_.auto_backup) std::thread([] { DailyBackup(); }).detach();
+  FinishRemovals();
   ask_old_data_ = !old_data_.empty() && !hub_.old_data_kept;
   work_ = std::make_shared<UpdateWork>();
   if (!Offline()) releases_ = LoadKnownReleases();  // --offline: no release, nothing to download

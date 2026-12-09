@@ -55,6 +55,7 @@ void FindDiscs(const fs::path& dir, int depth, const std::atomic<bool>& stop, st
     std::string name(u8_name.begin(), u8_name.end());
     for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (name.empty() || name[0] == '$' || name[0] == '.') continue;
+    if (name.ends_with(".removing")) continue;  // a removed game's disc copy, being deleted (games.cpp RemoveGame)
     std::error_code type_ec;
     if (it->is_symlink(type_ec)) continue;
     if (it->is_directory(type_ec)) {
