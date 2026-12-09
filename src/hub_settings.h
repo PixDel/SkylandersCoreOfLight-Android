@@ -54,6 +54,8 @@ void GamesFolderLabels(std::string& en, std::string& de);
 // What the "Spieldaten-Ordner" row shows: the data folder (games.h SkylandersDir), "Standard: ..."
 // for Documents\Skylanders.
 void DataFolderLabels(std::string& en, std::string& de);
+// The "Graphics driver" button's value (Android): the built-in driver or the own one (drivers.h).
+void DriverLabels(std::string& en, std::string& de);
 // What the "Spieldaten mitnehmen" row shows: "Aus", or "An: <folder>" with the folder
 // portable-data.txt is in.
 void PortableDataLabels(std::string& en, std::string& de);

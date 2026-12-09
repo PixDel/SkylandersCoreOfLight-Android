@@ -30,6 +30,7 @@
 #ifdef __ANDROID__
 #include "android/android_jni.h"
 #include "zip_extract.h"
+#include "drivers.h"
 #include "game_settings.h"  // WriteGameSetting
 #include "hub_settings.h"   // the launcher's language
 #endif
@@ -704,6 +705,8 @@ bool StartGameInstall(size_t game, const fs::path& setup, bool german, void** pr
       WriteGameSetting(first, "Graphics", "frame_rate_limit", "int", "30");
       WriteGameSetting(first, "Graphics", "scene_size", "string", "");
       WriteGameSetting(first, "NativeXRenderer", "native_x_renderer", "bool", "true");
+      // An own graphics driver chosen in the launcher settings (drivers.h) draws this game too.
+      if (!InstalledDriverName().empty()) WriteGameSetting(first, "UI/Vulkan", "vulkan_driver_choice", "string", "custom");
     }
     if (fs::exists(target, ec)) fs::rename(target, old, ec);
     if (ec) return fail("the installed game couldn't be replaced: " + ec.message());

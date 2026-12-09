@@ -1,5 +1,7 @@
 #include "updates.h"
 
+#include "drivers.h"
+
 #include "games.h"  // VersionLess
 #include "platform.h"
 
@@ -447,6 +449,57 @@ std::optional<Release> FetchLatestRelease(const std::string& repo, const std::st
     }
   }
   return best;
+}
+
+// Mr. Purple's Turnip builds (drivers.h): his releases, each with one .zip (".adpkg.zip"), the tag naming the build
+// ("vturnip_mrpurple_T29-toasted.adpkg" -> "Turnip T29").
+std::vector<DriverRelease> FetchDriverReleases(size_t limit, bool* answered) {
+  if (answered) *answered = false;
+  std::vector<DriverRelease> out;
+  std::string body;
+  if (!HttpGet("https://api.github.com/repos/MrPurple666/purple-turnip/releases?per_page=30",
+               {"Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28"},
+               [&](const char* data, size_t n) {
+                 body.append(data, n);
+                 return body.size() < (size_t(8) << 20);
+               },
+               nullptr)) {
+    return out;
+  }
+  if (answered) *answered = true;
+  Json releases;
+  if (!JsonParser(body).Parse(releases) || releases.kind != Json::Kind::kArray) return out;
+  for (const Json& r : releases.items) {
+    if (out.size() >= limit) break;
+    if (const Json* draft = r.Get("draft"); draft && draft->flag) continue;
+    const std::string tag = r.String("tag_name");
+    std::string name = tag;
+    for (size_t i = 0; i + 1 < tag.size(); ++i) {  // the build's number: "T29"
+      if (tag[i] == 'T' && std::isdigit(static_cast<unsigned char>(tag[i + 1]))) {
+        size_t j = i + 1;
+        while (j < tag.size() && std::isdigit(static_cast<unsigned char>(tag[j]))) ++j;
+        name = "Turnip " + tag.substr(i, j - i);
+        break;
+      }
+    }
+    const Json* assets = r.Get("assets");
+    for (size_t i = 0; assets && i < assets->items.size(); ++i) {
+      const Json& a = assets->items[i];
+      const std::string asset = a.String("name");
+      if (!asset.ends_with(".zip")) continue;
+      DriverRelease d{name, r.String("published_at").substr(0, 10), asset, a.String("browser_download_url"), 0, {}};
+      if (std::string digest = a.String("digest"); digest.starts_with("sha256:") && digest.size() == 7 + 64) {
+        d.sha256 = digest.substr(7);
+        for (char& c : d.sha256) c = char(std::tolower(static_cast<unsigned char>(c)));
+      }
+      if (const Json* size = a.Get("size"); size && size->kind == Json::Kind::kNumber) {
+        d.size = std::strtoull(size->text.c_str(), nullptr, 10);
+      }
+      if (!d.url.empty()) out.push_back(std::move(d));
+      break;
+    }
+  }
+  return out;
 }
 
 std::string ReleasePageUrl(const Release& release) {

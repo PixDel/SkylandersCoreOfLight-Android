@@ -12,7 +12,7 @@ One app: the games are installed from inside it.
 </p>
 
 <p>
-<sub><a href="#screenshots">Screenshots</a> · <a href="#getting-started">Getting started</a> · <a href="#the-four-games">The games</a> · <a href="#your-saves-and-figures">Your saves</a> · <a href="#controls">Controls</a> · <a href="#help">Help</a> · <a href="https://github.com/PixDel/SkylandersCoreOfLight-Android/issues">Report a problem</a></sub>
+<sub><a href="#screenshots">Screenshots</a> · <a href="#getting-started">Getting started</a> · <a href="#the-four-games">The games</a> · <a href="#your-saves-and-figures">Your saves</a> · <a href="#graphics-driver">Driver</a> · <a href="#controls">Controls</a> · <a href="#help">Help</a> · <a href="https://github.com/PixDel/SkylandersCoreOfLight-Android/issues">Report a problem</a></sub>
 </p>
 
 </div>
@@ -117,6 +117,20 @@ Backups are made by themselves:
 - each **figure**, before a game first writes to it and every 30 minutes (the newest 10 of each),
 - and **once a day the whole folder** (saves, figures, profiles, achievements, play time) into `Backups/Daily`, the last 30 days.
 
+## Graphics driver
+
+The games draw with **Mesa Turnip T30** by Mr. Purple, built into the app; Qualcomm's own driver draws their 3D
+scenes wrong. If another version works better on your device, **Launcher settings → Graphics driver** puts it in for
+all four games, from their next start:
+
+- **one of [Mr. Purple's builds](https://github.com/MrPurple666/purple-turnip/releases)**, listed and downloaded
+  from GitHub, or
+- **a driver from a file**: a Turnip `.zip` as emulators take it (with `meta.json`) or a bare `.so`.
+
+Before a driver is used, Core of Light checks that your Android has every function it calls: Mr. Purple's T29,
+for example, needs Android 16 and is turned down on an Android 13 device instead of leaving the games on
+Qualcomm's driver. **Built in** takes the other driver out again. Only the built-in T30 is tested.
+
 ## Controls
 
 | | Controller | Keyboard | Touch |
@@ -184,7 +198,8 @@ package name suffix, `RemoveGame`, `DeleteSaves`, `DailyBackup`, `SettingsScreen
 
 - **[tsapZ](https://github.com/tsapZ)**: [Skylanders: Core of Light](https://github.com/tsapZ/SkylandersCoreOfLight),
   the launcher this is a port of, and the recompilations of the four games.
-- **Mesa's Turnip** Vulkan driver for Adreno GPUs, shipped with the app (MIT); **[FFmpeg](https://ffmpeg.org)**'s
+- **Mesa's Turnip** Vulkan driver for Adreno GPUs (MIT), the build T30 by **Mr. Purple**
+  ([purple-turnip](https://github.com/MrPurple666/purple-turnip)) shipped with the app and his others downloadable in it; **[FFmpeg](https://ffmpeg.org)**'s
   Bink decoder for the second screen's videos (LGPL 2.1, `libbinkvideo.so`); **[SDL](https://libsdl.org)** (zlib).
 - **[skylanders-portal](https://github.com/TheBiemGamer/skylanders-portal)** by TheBiemGamer: the
   portal library the launcher shares with the games (figure catalog and figure files), here in a

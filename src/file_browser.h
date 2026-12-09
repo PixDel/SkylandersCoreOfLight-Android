@@ -59,7 +59,16 @@ class FileBrowser {
   }
   // In disc mode: the .zip of "Meine Daten exportieren" to import (data_transfer.h, #40)
   // instead of a disc: .zip files listed, no disc search. Set before Open.
-  void SetForBackup(bool backup) { for_backup_ = backup; }
+  void SetForBackup(bool backup) {
+    for_backup_ = backup;
+    for_driver_ = false;
+  }
+  // The same file mode for a graphics driver (drivers.h): .zip and .so files. Set before Open; SetForBackup ends it.
+  void SetForDriver(bool driver) {
+    for_backup_ = driver;
+    for_driver_ = driver;
+  }
+  bool for_driver() const { return for_driver_; }
   bool for_backup() const { return for_backup_; }
   bool is_open() const { return open_; }
   void Draw(float width, float height);
@@ -89,6 +98,7 @@ class FileBrowser {
   bool for_language_ = false;  // the disc is Imaginators' PS3 disc (SetForLanguage)
   bool for_sc_language_ = false;  // ... or another Xbox 360 disc of SuperChargers with the language (#77)
   bool for_backup_ = false;    // the file is a data export to import (SetForBackup)
+  bool for_driver_ = false;    // ... or a graphics driver (SetForDriver)
   bool open_ = false;
   std::filesystem::path folder_, last_folder_, chosen_;
   std::vector<Entry> entries_;

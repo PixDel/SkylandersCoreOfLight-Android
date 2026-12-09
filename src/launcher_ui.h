@@ -2,8 +2,10 @@
 
 // The launcher's one screen: a card per game, controller, keyboard and mouse (launcher_ui.cpp).
 
+#include <atomic>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -13,6 +15,7 @@
 #include "data_transfer.h"
 #include "saves_ui.h"
 #include "disc_import.h"
+#include "drivers.h"
 #include "ds3_ui.h"
 #include "file_browser.h"
 #include "figure_import.h"
@@ -342,6 +345,26 @@ class LauncherUi {
   bool export_game_figures_ = false;
   std::vector<int> export_game_saves_;
   bool ask_one_game_import_ = false;
+  // "Graphics driver" (drivers.h, Android): the built-in Turnip, one of Mr. Purple's builds from GitHub, or one from a
+  // file. The list and the download run on a thread (DriverJob); DrawDriverPicker shows them.
+  struct DriverJob {
+    std::mutex mutex;
+    bool listed = false, answered = false;
+    std::vector<DriverRelease> releases;
+    std::atomic<bool> busy{false};
+    std::atomic<float> progress{-1.0f};  // the download, 0..1; -1 while unpacking or not downloading
+    std::string working;                 // the driver being put in
+    bool finished = false, ok = false;   // finished: the result waits for the screen
+    std::string error;
+  };
+  bool DrawDriverPicker(float width, float height);
+  void OpenDriverPicker();
+  void StartDriverInstall(const DriverRelease* release, const std::filesystem::path& file);
+  void ApplyDriverChoice(bool custom);
+  bool driver_picker_ = false;
+  int driver_row_ = 0;
+  std::string driver_status_;  // the last failure, shown under the list
+  std::shared_ptr<DriverJob> driver_job_;
   DiscImport::Phase import_seen_ = DiscImport::Phase::kIdle;
   double import_shown_until_ = 0;
   double cancel_import_until_ = 0;  // B pressed once while a disc is set up: a second one until then stops it
