@@ -43,7 +43,7 @@ Nothing of the games comes with the app or with the game packages. You need your
 
 ## Screenshots
 
-These are Core of Light's own screens, without anything from the games (some in German, the language it was tested in).
+These are Core of Light's own screens, without anything from the games.
 
 <table>
 <tr>
@@ -52,7 +52,7 @@ These are Core of Light's own screens, without anything from the games (some in 
 </tr>
 <tr>
 <td><sub><b>First start:</b> one folder for everything, the microSD card first.</sub></td>
-<td><sub><b>Your discs:</b> tap a game, choose its disc; others found next to it can be ticked too.</sub></td>
+<td><sub><b>Your discs:</b> choose a game's disc, or let Core of Light search the device; others found next to it can be ticked too.</sub></td>
 </tr>
 <tr>
 <td width="50%"><img src=".github/images/android/setting-up.png" alt="Setting up"></td>
@@ -60,7 +60,7 @@ These are Core of Light's own screens, without anything from the games (some in 
 </tr>
 <tr>
 <td><sub><b>Setting up:</b> the game's package is installed and the disc unpacked, one game after the other.</sub></td>
-<td><sub><b>Done:</b> and the disc you gave it can be deleted.</sub></td>
+<td><sub><b>Done:</b> every game ready. An ISO you set a game up from can be deleted then.</sub></td>
 </tr>
 </table>
 
@@ -75,6 +75,9 @@ These are Core of Light's own screens, without anything from the games (some in 
 
 A game's first settings are the best picture: the game's original size, the native renderer and 30 FPS, as on
 the console. If your device can't keep up, lower the **3D picture size** in the game's settings (**Y** on its card).
+
+**On the Ayn Thor all four games played well at these settings**, at 30 FPS, and depending on the game and the
+scene even faster with the limit raised.
 
 ## What you need
 
