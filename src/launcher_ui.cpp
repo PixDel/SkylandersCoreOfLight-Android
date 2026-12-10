@@ -4485,10 +4485,12 @@ bool LauncherUi::DrawScreens(float width, float height) {
   } else if (pad_clicked_) {
     OpenHubSettings(kHubControllerPage);
   }
-  // R3 / 3: the 3DS games (ds3_ui.h).
+#ifndef __ANDROID__
+  // R3 / 3: the 3DS games (ds3_ui.h). Not on Android: their packages are Windows programs.
   if (ImGui::IsKeyPressed(ImGuiKey_GamepadR3, false) || ImGui::IsKeyPressed(ImGuiKey_3, false)) {
     ds3_screen_.Open();
   }
+#endif
   // RB / E: the chosen game's achievements (achievements_ui.h).
   if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false)) {
     achievements_screen_.Open(selected_);
@@ -4624,7 +4626,9 @@ bool LauncherUi::DrawScreens(float width, float height) {
   hx = Hint(dl, bold_, hs, {hx, hy}, "RB", Rgba(80, 90, 140), german_ ? "Erfolge" : "Achievements");
   hx = Hint(dl, bold_, hs, {hx, hy}, "RT", Rgba(80, 90, 140), german_ ? "Spielst\xC3\xA4nde" : "Saves");
   hx = Hint(dl, bold_, hs, {hx, hy}, "Back", Rgba(80, 90, 140), german_ ? "Profile" : "Profiles", "P");
+#ifndef __ANDROID__
   hx = Hint(dl, bold_, hs, {hx, hy}, "R3", Rgba(80, 90, 140), "3DS", "3");
+#endif
   hx = Hint(dl, bold_, hs, {hx, hy}, "LB", Rgba(80, 90, 140), "Launcher");
   hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60),
             import_.running() ? (german_ ? "Einlesen abbrechen" : "Stop") : (german_ ? "Beenden" : "Quit"));
