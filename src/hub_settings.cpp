@@ -119,6 +119,14 @@ void DriverLabels(std::string& en, std::string& de) {
   de = own.empty() ? std::string("Keiner (der des Systems)") : failed ? own + ": l\xC3\xA4" "dt nicht!" : own;
 }
 
+void LosslessLabels(std::string& en, std::string& de) {
+  std::error_code ec;
+  const std::filesystem::path dll = LosslessDllPath();
+  const bool there = !dll.empty() && std::filesystem::is_regular_file(dll, ec);
+  en = there ? "Installed" : "Missing: frame generation can't run";
+  de = there ? "Installiert" : "Fehlt: Frame Generation l\xC3\xA4uft nicht";
+}
+
 void DataFolderLabels(std::string& en, std::string& de) {
   const std::u8string u8 = SkylandersDir().u8string();
   const std::string path(u8.begin(), u8.end());
@@ -529,6 +537,27 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
     driver.options = {{"", en, de}};
   }
   page.settings.push_back(std::move(driver));
+  // A button: the player's Lossless.dll for frame generation, picked in the file browser (LauncherUi).
+  GameSetting lossless;
+  lossless.cvar = "lossless_dll";
+  lossless.en = "Lossless.dll (frame generation)";
+  lossless.de = "Lossless.dll (Frame Generation)";
+  lossless.help_en = "Frame generation in the games' settings (2x and more) is Lossless Scaling's, and it needs your "
+                     "own Lossless.dll from it: on the PC in Steam's folder steamapps/common/Lossless Scaling. Copy it "
+                     "onto this device (Download, for example) and choose it here; it is used by all four games from "
+                     "their next start. Without it frame generation stays off.";
+  lossless.help_de = "Frame Generation in den Spiel-Einstellungen (2x und mehr) ist die von Lossless Scaling und "
+                     "braucht deine eigene Lossless.dll daraus: am PC im Steam-Ordner steamapps/common/Lossless "
+                     "Scaling. Kopiere sie auf dieses Ger\xC3\xA4t (zum Beispiel nach Download) und w\xC3\xA4hle sie "
+                     "hier; alle vier Spiele nehmen sie ab ihrem n\xC3\xA4" "chsten Start. Ohne sie bleibt Frame "
+                     "Generation aus.";
+  lossless.type = "action";
+  {
+    std::string en, de;
+    LosslessLabels(en, de);
+    lossless.options = {{"", en, de}};
+  }
+  page.settings.push_back(std::move(lossless));
 #endif
   // The games' updates without asking (#27, the owner's wish: on unless someone wants to keep a version).
   page.settings.push_back(Switch(

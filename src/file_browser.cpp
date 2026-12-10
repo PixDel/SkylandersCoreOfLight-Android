@@ -276,7 +276,7 @@ void FileBrowser::List(const fs::path& folder) {
       const std::string ext = LowerAscii(PathUtf8(p.extension()));
       // An export of "Meine Daten exportieren" (data_transfer.h) instead of a disc in that mode; for the Wii U figures
       // Cemu's compressed Wii U games (.wua, wua_unpack.h, #166) next to the folders.
-      if (for_wiiu_ ? ext == ".wua" : (ext == (for_backup_ ? ".zip" : ".iso") || (for_driver_ && ext == ".so")) && !folders_only_) {
+      if (for_wiiu_ ? ext == ".wua" : (for_lossless_ ? ext == ".dll" : ext == (for_backup_ ? ".zip" : ".iso") || (for_driver_ && ext == ".so")) && !folders_only_) {
         isos.emplace_back(name, p);
       }
     }
@@ -351,13 +351,15 @@ void FileBrowser::Draw(float width, float height) {
                       : (german_ ? "Wo liegen deine Spiele?" : "Where are your games?"));
   } else {
     Text(dl, bold_, 22 * u, {48 * u, 34 * u}, kDim,
-         for_driver_     ? (german_ ? "GRAFIKTREIBER" : "GRAPHICS DRIVER")
+         for_lossless_   ? (german_ ? "FRAME GENERATION" : "FRAME GENERATION")
+         : for_driver_   ? (german_ ? "GRAFIKTREIBER" : "GRAPHICS DRIVER")
          : for_backup_   ? (german_ ? "MEINE DATEN IMPORTIEREN" : "IMPORT MY DATA")
          : for_sc_language_ ? (german_ ? "SUPERCHARGERS-SPRACHE" : "SUPERCHARGERS LANGUAGE")
          : for_language_ ? (german_ ? "IMAGINATORS-SPRACHE" : "IMAGINATORS LANGUAGE")
                          : (german_ ? "DISC EINLESEN" : "ADD A DISC"));
     Text(dl, bold_, 40 * u, {46 * u, 56 * u}, kGold,
-         for_driver_     ? (german_ ? "W\xC3\xA4hle einen Treiber (.zip oder .so)" : "Choose a driver (.zip or .so)")
+         for_lossless_   ? (german_ ? "W\xC3\xA4hle deine Lossless.dll" : "Choose your Lossless.dll")
+         : for_driver_   ? (german_ ? "W\xC3\xA4hle einen Treiber (.zip oder .so)" : "Choose a driver (.zip or .so)")
          : for_backup_   ? (german_ ? "W\xC3\xA4hle die Datei deines Exports" : "Choose the file you exported")
          : for_sc_language_ ? (german_ ? "W\xC3\xA4hle eine Xbox-360-Disc von SuperChargers mit der Sprache"
                                        : "Choose an Xbox 360 disc of SuperChargers with the language")
@@ -510,7 +512,9 @@ void FileBrowser::Draw(float width, float height) {
     hx = Hint(dl, bold_, 22 * u, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
     hx = Hint(dl, bold_, 22 * u, {hx, hy}, "LB/RB", Rgba(80, 90, 140), german_ ? "Seite" : "Page");
     Text(dl, regular_, 18 * u, {hx, hy + 2 * u}, kDim,
-         for_driver_ ? (german_ ? "Ein Turnip-Treiber f\xC3\xBCr Adreno: die .zip, wie sie f\xC3\xBCr Emulatoren kommt, oder die .so."
+         for_lossless_ ? (german_ ? "Aus Lossless Scaling (Steam): steamapps/common/Lossless Scaling/Lossless.dll."
+                                  : "From Lossless Scaling (Steam): steamapps/common/Lossless Scaling/Lossless.dll.")
+         : for_driver_ ? (german_ ? "Ein Turnip-Treiber f\xC3\xBCr Adreno: die .zip, wie sie f\xC3\xBCr Emulatoren kommt, oder die .so."
                                 : "A Turnip driver for Adreno: the .zip as it comes for emulators, or the .so.")
          : for_backup_ ? (german_ ? "Die .zip aus \xE2\x80\x9EMeine Daten exportieren\xE2\x80\x9C oder \xE2\x80\x9E"
                                   "Spielst\xC3\xA4nde eines Spiels teilen\xE2\x80\x9C."

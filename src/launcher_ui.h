@@ -369,6 +369,7 @@ class LauncherUi {
   void StartDriverInstall(const DriverRelease* release, const std::filesystem::path& file);
   void ApplyDriverChoice(bool custom);
   bool driver_picker_ = false;
+  size_t lossless_warned_ = SIZE_MAX;  // the game told once that frame generation lacks Lossless.dll
   int driver_row_ = 0;
   std::string driver_status_;  // the last failure, shown under the list
   std::shared_ptr<DriverJob> driver_job_;

@@ -61,4 +61,11 @@ void RemoveDriver();
 // settings files. Returns how many were written.
 int SetGamesDriverChoice(const std::vector<std::filesystem::path>& tomls, bool custom);
 
+// Frame generation (Lossless Scaling's, in the games' renderer) needs the player's own Lossless.dll: where the games
+// look for it (the app's external files folder, Android/data/<package>/files/Lossless.dll); empty where there is none
+// (not Android).
+std::filesystem::path LosslessDllPath();
+// Copies the player's Lossless.dll there. False with `error` (English) when `file` isn't a Windows DLL.
+bool InstallLosslessDll(const std::filesystem::path& file, std::string& error);
+
 }  // namespace coreoflight

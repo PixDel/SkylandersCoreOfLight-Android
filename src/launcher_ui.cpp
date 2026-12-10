@@ -849,6 +849,20 @@ void LauncherUi::Start(size_t index) {
       say("Die Disc wird noch gepr\xC3\xBC" "ft", "The disc is still being checked");
       return;
   }
+  // Frame generation switched on without the player's Lossless.dll: the game would run without it, unsaid.
+  if (const auto fg = found_[index].settings.find("frame_generation");
+      fg != found_[index].settings.end() && std::atoi(fg->second.c_str()) >= 2 && !LosslessDllPath().empty()) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(LosslessDllPath(), ec) && lossless_warned_ != index) {
+      lossless_warned_ = index;  // said once: the next start plays without it
+      ShowToast(german_ ? "Frame Generation ist an, aber die Lossless.dll fehlt (Einstellungen > Lossless.dll). "
+                          "Nochmal starten spielt ohne."
+                        : "Frame generation is on, but Lossless.dll is missing (Settings > Lossless.dll). "
+                          "Start again to play without it.",
+                10.0);
+      return;
+    }
+  }
   music_.Stop();
   void* process = nullptr;
   std::string error;
@@ -4053,7 +4067,22 @@ bool LauncherUi::DrawScreens(float width, float height) {
     // The chosen disc is recognised by its default.xex and unpacked into its game's rom folder;
     // Imaginators' PS3 disc brings its languages (TakeLanguageDisc).
     if (const std::filesystem::path chosen = browser_.TakeChosen(); !chosen.empty()) {
-      if (browser_.for_driver()) {
+      if (browser_.for_lossless()) {
+        std::string error;
+        if (InstallLosslessDll(chosen, error)) {
+          ShowToast(german_ ? "Lossless.dll ist drin: Frame Generation geht ab dem n\xC3\xA4" "chsten Spielstart."
+                            : "Lossless.dll is in: frame generation works from the next game start.",
+                    8.0);
+        } else {
+          HubWarn("frame generation: " + error);
+          ShowToast(german_ ? "Das ist nicht die Lossless.dll von Lossless Scaling (" + error + ")."
+                            : "That isn't Lossless Scaling's Lossless.dll (" + error + ").",
+                    8.0);
+        }
+        std::string en, de;
+        LosslessLabels(en, de);
+        hub_screen_.SetActionLabel("lossless_dll", en, de);
+      } else if (browser_.for_driver()) {
         StartDriverInstall(nullptr, chosen);  // the driver screen shows how it goes
       } else if (browser_.for_backup()) {
         std::string error;
@@ -4188,6 +4217,10 @@ bool LauncherUi::DrawScreens(float width, float height) {
     if (action == "sc_wiiu" || action == "im_wiiu") AskWiiu(action == "sc_wiiu");  // the Wii U game, or take out
     if (action == "check_updates") StartUpdateCheck(true);
     if (action == "graphics_driver") OpenDriverPicker();
+    if (action == "lossless_dll") {
+      browser_.SetForLossless(true);
+      browser_.Open(UserDownloadsDir());
+    }
     // "Meine Daten exportieren / importieren" (data_transfer.h, #40): the export onto the desktop,
     // the import from the file picked in the browser.
     if (action == "export_data" && !data_transfer_.running()) {

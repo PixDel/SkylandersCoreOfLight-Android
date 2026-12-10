@@ -56,6 +56,8 @@ void GamesFolderLabels(std::string& en, std::string& de);
 void DataFolderLabels(std::string& en, std::string& de);
 // The "Graphics driver" button's value (Android): the built-in driver or the own one (drivers.h).
 void DriverLabels(std::string& en, std::string& de);
+// The "Lossless.dll" button's value (Android): there or missing (drivers.h LosslessDllPath).
+void LosslessLabels(std::string& en, std::string& de);
 // What the "Spieldaten mitnehmen" row shows: "Aus", or "An: <folder>" with the folder
 // portable-data.txt is in.
 void PortableDataLabels(std::string& en, std::string& de);

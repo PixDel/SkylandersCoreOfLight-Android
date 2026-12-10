@@ -62,6 +62,7 @@ class FileBrowser {
   void SetForBackup(bool backup) {
     for_backup_ = backup;
     for_driver_ = false;
+    for_lossless_ = false;
   }
   // The same file mode for a graphics driver (drivers.h): .zip and .so files. Set before Open; SetForBackup ends it.
   void SetForDriver(bool driver) {
@@ -69,6 +70,13 @@ class FileBrowser {
     for_driver_ = driver;
   }
   bool for_driver() const { return for_driver_; }
+  // ... and for Lossless Scaling's Lossless.dll (drivers.h InstallLosslessDll): .dll files.
+  void SetForLossless(bool lossless) {
+    for_backup_ = lossless;
+    for_driver_ = false;
+    for_lossless_ = lossless;
+  }
+  bool for_lossless() const { return for_lossless_; }
   bool for_backup() const { return for_backup_; }
   bool is_open() const { return open_; }
   void Draw(float width, float height);
@@ -99,6 +107,7 @@ class FileBrowser {
   bool for_sc_language_ = false;  // ... or another Xbox 360 disc of SuperChargers with the language (#77)
   bool for_backup_ = false;    // the file is a data export to import (SetForBackup)
   bool for_driver_ = false;    // ... or a graphics driver (SetForDriver)
+  bool for_lossless_ = false;  // ... or Lossless.dll (SetForLossless)
   bool open_ = false;
   std::filesystem::path folder_, last_folder_, chosen_;
   std::vector<Entry> entries_;

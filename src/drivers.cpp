@@ -15,6 +15,7 @@
 #include <sys/system_properties.h>
 
 #include "android/android_jni.h"
+#include <SDL3/SDL_system.h>
 #endif
 
 namespace coreoflight {
@@ -277,6 +278,45 @@ int SetGamesDriverChoice(const std::vector<fs::path>& tomls, bool custom) {
     }
   }
   return written;
+}
+
+fs::path LosslessDllPath() {
+#ifdef __ANDROID__
+  // The folder SDL gives the games (lsfg_framegen.cpp DllPath): the same app, so the same folder.
+  const char* dir = SDL_GetAndroidExternalStoragePath();
+  if (dir && *dir) return fs::path(dir) / "Lossless.dll";
+#endif
+  return {};
+}
+
+bool InstallLosslessDll(const fs::path& file, std::string& error) {
+  const fs::path target = LosslessDllPath();
+  if (target.empty()) {
+    error = "not here";
+    return false;
+  }
+  std::error_code ec;
+  const uintmax_t size = fs::file_size(file, ec);
+  char magic[2] = {};
+  {
+    std::ifstream in(file, std::ios::binary);
+    in.read(magic, 2);
+  }
+  if (ec || size < 1024 * 1024 || magic[0] != 'M' || magic[1] != 'Z') {
+    error = "not Lossless Scaling's Lossless.dll";
+    return false;
+  }
+  fs::create_directories(target.parent_path(), ec);
+  const fs::path part = target.parent_path() / "Lossless.dll.part";
+  fs::copy_file(file, part, fs::copy_options::overwrite_existing, ec);
+  if (!ec) fs::rename(part, target, ec);
+  if (ec) {
+    fs::remove(part, ec);
+    error = "could not copy it (" + ec.message() + ")";
+    return false;
+  }
+  HubLog("frame generation: Lossless.dll put in (" + std::to_string(size) + " bytes)");
+  return true;
 }
 
 }  // namespace coreoflight
