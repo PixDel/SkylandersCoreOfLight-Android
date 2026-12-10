@@ -101,6 +101,11 @@ bool Right() {
   return Once(ImGuiKey_RightArrow) || Once(ImGuiKey_GamepadDpadRight) || Once(ImGuiKey_GamepadLStickRight);
 }
 bool Accept() { return Once(ImGuiKey_Enter) || Once(ImGuiKey_KeypadEnter) || Once(ImGuiKey_GamepadFaceDown); }
+// A tap (or click) on a row or button: it is chosen and pressed at once, as A on it would (a touch screen has no
+// way to move the selection first).
+bool Tapped(ImVec2 a, ImVec2 b) {
+  return ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsMouseHoveringRect(a, b, false);
+}
 bool Back() { return Once(ImGuiKey_Escape) || Once(ImGuiKey_GamepadFaceRight); }
 
 void Title(ImDrawList* dl, ImFont* bold, float u, const char* title) {
@@ -390,6 +395,7 @@ void SetupScreen::DrawWelcome(float width, float height) {
   Text(dl, bold_, 24 * u, {left, y + 9 * u}, kWhite, label);
   const float bx = left + 260 * u;
   Button(dl, bold_, u, bx, y, 200 * u, "<  " + std::string(german_ ? "Deutsch" : "English") + "  >", selected_ == 0);
+  int tapped = Tapped({bx, y}, {bx + 200 * u, y + 46 * u}) ? 0 : -1;
   // Where the saves and figures go (the owner's call, 2026-10-24): one folder for every game,
   // Documents\Skylanders unless another is picked here (A: the folder browser).
   {
@@ -404,9 +410,22 @@ void SetupScreen::DrawWelcome(float width, float height) {
       where += "  \xC2\xB7  " + Gigabytes(*free, german_) + (german_ ? " frei" : " free");
     }
     const float w = std::min(width - bx - left, 760 * u);
-    const bool arrows = selected_ == 1 && roots_.size() > 1;
-    Button(dl, bold_, u, bx, dy, w,
-           (arrows ? "<  " : "") + FitStart(bold_, 22 * u, where, w - 96 * u) + (arrows ? "  >" : ""), selected_ == 1);
+    // The arrows always (not only on the chosen row): a finger flips the suggestions on them.
+    const bool arrows = roots_.size() > 1;
+    const std::string shown =
+        (arrows ? "<  " : "") + FitStart(bold_, 22 * u, where, w - 96 * u) + (arrows ? "  >" : "");
+    Button(dl, bold_, u, bx, dy, w, shown, selected_ == 1);
+    if (Tapped({bx, dy}, {bx + w, dy + 46 * u})) {
+      // On an arrow (or beside it, toward the button's end): the other suggestions; between them: any folder, as A.
+      const float mx = ImGui::GetIO().MousePos.x, mid = bx + w * 0.5f;
+      const float reach = TextWidth(bold_, 22 * u, shown) * 0.5f - 36 * u;  // the arrows sit at the text's ends
+      selected_ = 1;
+      if (arrows && (mx < mid - reach || mx >= mid + reach)) {
+        root_ = (root_ + (mx < mid - reach ? -1 : 1) + int(roots_.size())) % int(roots_.size());
+      } else {
+        tapped = 1;
+      }
+    }
     Text(dl, regular_, 18 * u, {bx, dy + 58 * u}, kDim,
          german_ ? "Spiele, Discs, Spielst\xC3\xA4nde und Figuren  \xC2\xB7  links / rechts: Vorschl\xC3\xA4ge  \xC2\xB7  A: anderer Ordner"
                  : "Games, discs, saves and figures  \xC2\xB7  left / right: suggestions  \xC2\xB7  A: another folder");
@@ -421,6 +440,7 @@ void SetupScreen::DrawWelcome(float width, float height) {
     const float w = std::min(width - bx - left, 760 * u);
     // Shortened at the front in the font the button draws with (a long path ran past it).
     Button(dl, bold_, u, bx, dy, w, FitStart(bold_, 22 * u, where, w - 48 * u), selected_ == 1);
+    if (Tapped({bx, dy}, {bx + w, dy + 46 * u})) tapped = 1;
     Text(dl, regular_, 18 * u, {bx, dy + 58 * u}, kDim,
          german_ ? "Spielst\xC3\xA4nde, Erfolge und Figuren aller Spiele  \xC2\xB7  A: anderer Ordner"
                  : "Saves, achievements and figures of every game  \xC2\xB7  A: another folder");
@@ -428,18 +448,21 @@ void SetupScreen::DrawWelcome(float width, float height) {
   }
   Button(dl, bold_, u, left, y + 180 * u, 380 * u, german_ ? "Weiter: Discs suchen" : "Next: find my discs",
          selected_ == 2);
+  if (Tapped({left, y + 180 * u}, {left + 380 * u, y + 226 * u})) tapped = 2;
+  if (tapped >= 0) selected_ = tapped;
+  const bool accept = Accept() || tapped >= 0;
   if (Up() && selected_ > 0) --selected_;
   if (Down() && selected_ < 2) ++selected_;
-  if (selected_ == 0 && (Left() || Right() || Accept())) {
+  if (selected_ == 0 && (Left() || Right() || accept)) {
     german_ = !german_;
     language_ = german_ ? "german" : "english";
-  } else if (selected_ == 1 && Accept()) {
+  } else if (selected_ == 1 && accept) {
 #ifdef __ANDROID__
     job_ = {Job::Kind::kPickInstallRoot, 0, {}};
 #else
     job_ = {Job::Kind::kPickDataFolder, 0, {}};
 #endif
-  } else if (selected_ == 2 && Accept()) {
+  } else if (selected_ == 2 && accept) {
 #ifdef __ANDROID__
     if (!roots_.empty()) {
       job_ = {Job::Kind::kSetInstallRoot, 0, roots_[size_t(root_)]};
@@ -511,10 +534,20 @@ void SetupScreen::DrawDiscs(float width, float height, const Launcher& launcher)
   const int n = int(rows_.size());
   // Six games and the folder row: a little lower than they'd like, so the button stays above the hints.
   const float row_h = 52 * u, top = 166 * u;
+  int tapped = -1;  // a row or the button tapped: chosen and pressed, as A on it
   for (int i = 0; i < n; ++i) {
-    const Row& r = rows_[size_t(i)];
+    Row& r = rows_[size_t(i)];
     const Game& g = AllGames()[size_t(i)];
     const float y = top + i * (row_h + 4 * u);
+    if (Tapped({left, y}, {right, y + row_h})) {
+      selected_ = i;
+      // On its box: on / off (X); elsewhere: its disc (A).
+      if (r.state == State::kFound && ImGui::GetIO().MousePos.x < left + 56 * u) {
+        r.chosen = !r.chosen;
+      } else {
+        tapped = i;
+      }
+    }
     const bool chosen_row = selected_ == i;
     dl->AddRectFilled({left, y}, {right, y + row_h}, kPanel, 12 * u);
     dl->AddRect({left, y}, {right, y + row_h}, chosen_row ? kGold : kEdge, 12 * u, 0, (chosen_row ? 3.0f : 1.5f) * u);
@@ -581,6 +614,7 @@ void SetupScreen::DrawDiscs(float width, float height, const Launcher& launcher)
   const bool room = !needed || !free || *free >= needed;
   {
     const float y = top + n * (row_h + 4 * u);
+    if (Tapped({left, y}, {right, y + row_h})) tapped = n;
     const bool on = selected_ == n;
     dl->AddRectFilled({left, y}, {right, y + row_h}, kPanel, 12 * u);
     dl->AddRect({left, y}, {right, y + row_h}, on ? kGold : kEdge, 12 * u, 0, (on ? 3.0f : 1.5f) * u);
@@ -613,11 +647,13 @@ void SetupScreen::DrawDiscs(float width, float height, const Launcher& launcher)
   const float go_y = sy + (room ? 44 : 64) * u;
   if (!message_.empty()) Text(dl, regular_, 19 * u, {left + 340 * u, go_y + 12 * u}, kRed, message_);
   Button(dl, bold_, u, left, go_y, 320 * u, go, selected_ == n + 1, room);
+  if (Tapped({left, go_y}, {left + 320 * u, go_y + 46 * u})) tapped = n + 1;
 
+  if (tapped >= 0) selected_ = tapped;
   if (Up() && selected_ > 0) --selected_;
   if (Down() && selected_ < n + 1) ++selected_;
   if (selected_ == n && (Left() || Right())) ChooseGameFolder(folder_ + (Left() ? -1 : 1));
-  if (Accept()) {
+  if (Accept() || tapped >= 0) {
     if (selected_ == n) {
       job_ = {Job::Kind::kPickFolder, 0, {}};  // any folder (left / right: the suggestions)
     } else if (selected_ < n) {
