@@ -359,9 +359,10 @@ final class SecondScreen {
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             if (!running) return;
+            boolean more = false;
             try {
                 if (tabs.isEmpty()) load();
-                else loadPictures();
+                else more = loadPictures();
                 Set<String> now = new HashSet<>();
                 for (String key : nativeSecondScreenOnPortal().trim().split(" ")) {
                     if (!key.isEmpty()) now.add(key);
@@ -377,7 +378,8 @@ final class SecondScreen {
             } catch (UnsatisfiedLinkError ignored) {
                 // libmain not loaded yet
             }
-            handler.postDelayed(this, 1000);
+            // Sooner while pictures still come (most from the picture folder, at once after a start).
+            handler.postDelayed(this, more ? 250 : 1000);
         }
     };
 
@@ -661,7 +663,7 @@ final class SecondScreen {
     }
 
     // The pictures from the game, the shown ones first, a few each second (the game loads them in the background).
-    private void loadPictures() {
+    private boolean loadPictures() {
         boolean changed = false;
         int asked = 0;
         for (String e : ELEMENT_ORDER) {
@@ -699,6 +701,7 @@ final class SecondScreen {
             }
         }
         if (got && adapter != null) adapter.notifyDataSetChanged();
+        return got;
     }
 
     private final class Adapter extends BaseAdapter {
