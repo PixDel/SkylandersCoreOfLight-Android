@@ -426,6 +426,14 @@ bool StartGame(const Found& game, std::string& error, void** process) {
   if (!current.contains("language")) {
     WriteGameSetting(config, "Game", "language", "string", HubGerman(LoadHubSettings()) ? "german" : "english");
   }
+  // Tests: extra start options from "test_args.txt" in the game's data folder (one "--name=value" a line), as
+  // the settings file is out of reach in the app's own storage.
+  if (std::ifstream extra(user_data / "test_args.txt"); extra) {
+    for (std::string line; std::getline(extra, line);) {
+      while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+      if (line.starts_with("--")) rest.push_back(line);
+    }
+  }
   if (!android::StartGame(key, game.exe.parent_path(), game.rom, user_data, config, rest, error)) return false;
   *process = AndroidGameHandle();
   return true;

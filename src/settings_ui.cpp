@@ -619,8 +619,11 @@ void SettingsScreen::Draw(float width, float height) {
     Text(dl, regular_, 20 * u, {hx + 10 * u, hy}, Rgba(110, 220, 110), message_);
   }
   const std::u8string file = edit_->config_file.u8string();
-  Text(dl, regular_, 16 * u, {left, height - 82 * u}, Rgba(120, 130, 160),
-       std::string(file.begin(), file.end()));
+  // Where the file is, for editing it by hand; not a path inside the app's own storage (Android: a game's settings),
+  // which no file manager reaches.
+  if (!file.starts_with(u8"/data/")) {
+    Text(dl, regular_, 16 * u, {left, height - 82 * u}, Rgba(120, 130, 160), std::string(file.begin(), file.end()));
+  }
   ImGui::End();
 }
 

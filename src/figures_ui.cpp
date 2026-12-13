@@ -929,8 +929,10 @@ void FiguresScreen::Draw(float width, float height) {
   const float grid_top = top + (elements.empty() ? 60 : 94) * u, bottom = height - 80 * u;
   const float panel_w = std::min(380 * u, width * 0.3f);
   const float grid_w = width - 2 * left - panel_w - 24 * u;
-  const float tile_w = 240 * u, tile_h = 96 * u, gap = 12 * u;
-  const int cols = std::max(1, int((grid_w + gap) / (tile_w + gap)));
+  const float tile_min_w = 240 * u, tile_h = 96 * u, gap = 12 * u;
+  const int cols = std::max(1, int((grid_w + gap) / (tile_min_w + gap)));
+  // The tiles share the grid's whole width: two of 240 left a wide empty strip before the panel on a 16:9 handheld.
+  const float tile_w = std::max(tile_min_w, (grid_w - (cols - 1) * gap) / cols);
   const int rows_visible = std::max(1, int((bottom - grid_top + gap) / (tile_h + gap)));
   if (n) {
     if (pressed(ImGuiKey_LeftArrow) || pressed(ImGuiKey_GamepadDpadLeft) || pressed(ImGuiKey_GamepadLStickLeft)) {
