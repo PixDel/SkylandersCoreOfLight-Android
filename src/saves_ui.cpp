@@ -1,5 +1,7 @@
 #include "saves_ui.h"
+
 #include "hints.h"
+#include "touch_scroll.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -240,7 +242,7 @@ void SavesScreen::Draw(float width, float height) {
     if (s.options && i > 0) y += 14 * u;  // apart from the games
     if (y + row_h > bottom) break;
     const ImVec2 a{left, y}, b{left + col_w, y + row_h};
-    if (!asking && Inside(io, a, b) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (!asking && Inside(io, a, b) && Pressed()) {
       column_ = 0;
       if (slot_ != i) {
         slot_ = i;
@@ -281,7 +283,7 @@ void SavesScreen::Draw(float width, float height) {
     (void)bx;
     Text(dl, regular_, 16 * u, {ba.x + 16 * u, ba.y + 34 * u}, kDim,
          german_ ? "Legt eine Kopie des jetzigen Stands an." : "Keeps a copy of the save as it is now.");
-    if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) backup_now = true;
+    if (hover && Pressed()) backup_now = true;
   }
   const float versions_top = list_top + 72 * u;
   if (!slots_.empty() && copies_.empty()) {
@@ -296,7 +298,7 @@ void SavesScreen::Draw(float width, float height) {
     const float vy = versions_top + i * (vrow_h + 8 * u);
     if (vy + vrow_h > bottom) break;
     const ImVec2 a{rx, vy}, b{rx + col_w, vy + vrow_h};
-    if (!asking && Inside(io, a, b) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (!asking && Inside(io, a, b) && Pressed()) {
       if (column_ == 1 && copy_ == i) confirm_ = true;
       column_ = 1;
       copy_ = i;

@@ -1,5 +1,7 @@
 #include "achievements_ui.h"
+
 #include "hints.h"
+#include "touch_scroll.h"
 
 #include <algorithm>
 #include <cmath>
@@ -145,7 +147,7 @@ void AchievementsScreen::Draw(float width, float height) {
   if (info_) {
     // The info view on top: B (or A again) closes it, nothing else moves.
     if (once(ImGuiKey_Escape) || once(ImGuiKey_GamepadFaceRight) || once(ImGuiKey_Enter) ||
-        once(ImGuiKey_GamepadFaceDown) || ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        once(ImGuiKey_GamepadFaceDown) || Pressed()) {
       info_ = false;
     }
   } else if (once(ImGuiKey_Escape) || once(ImGuiKey_GamepadFaceRight)) {
@@ -162,7 +164,7 @@ void AchievementsScreen::Draw(float width, float height) {
     dl->AddRectFilled({tx, ty}, {tx + w, ty + 36 * u}, on ? kGold : Rgba(30, 38, 80), 18 * u);
     Text(dl, bold_, 20 * u, {tx + 14 * u, ty + 6 * u}, on ? Rgba(60, 35, 0) : kDim, name);
     if (io.MousePos.x >= tx && io.MousePos.x < tx + w && io.MousePos.y >= ty && io.MousePos.y < ty + 36 * u &&
-        ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !on) {
+        Pressed() && !on) {
       game_ = i;
       Load();
     }
@@ -239,7 +241,7 @@ void AchievementsScreen::Draw(float width, float height) {
         selected_ = i;
       }
       if (!info_before && io.MousePos.x >= x && io.MousePos.x < x + col_w && io.MousePos.y >= y &&
-          io.MousePos.y < y + row_h && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+          io.MousePos.y < y + row_h && Pressed()) {
         selected_ = i;
         info_ = true;
       }

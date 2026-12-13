@@ -37,8 +37,12 @@ bool MouseHovers(ImVec2 a, ImVec2 b, ImVec2 list_a, ImVec2 list_b);
 // The mouse (or the finger) is over [a, b] where it shows inside the list's area [list_a, list_b].
 bool OverRow(ImVec2 a, ImVec2 b, ImVec2 list_a, ImVec2 list_b);
 
-// A tap: the button let go (a finger lifted) without a drag that scrolled a list.
+// A tap: the button let go (a finger lifted) without a drag that scrolled a list, after a press no button took.
 bool Tapped();
+
+// For a button that acts when pressed (call it only when the pointer is over that button): the left button went
+// down now. Its lift then is no Tapped(), so it doesn't also choose what the button opened or uncovered.
+bool Pressed();
 
 // A finger is on the screen and scrolls a list (its taps don't count meanwhile).
 bool ListDragging();

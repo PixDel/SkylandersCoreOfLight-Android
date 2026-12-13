@@ -1,4 +1,5 @@
 #include "settings_ui.h"
+#include "touch_scroll.h"
 #include "hints.h"
 
 #include <algorithm>
@@ -381,7 +382,7 @@ void SettingsScreen::Draw(float width, float height) {
     const ImVec2 a{tx, top}, b{tx + w, top + 44 * u};
     const bool hovered = !asking && io.MousePos.x >= a.x && io.MousePos.x < b.x && io.MousePos.y >= a.y &&
                          io.MousePos.y < b.y;
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (hovered && Pressed()) {
       page_ = i;
       row_ = 0;
     }
@@ -451,7 +452,7 @@ void SettingsScreen::Draw(float width, float height) {
     if (slider && Enabled(s) && !asking) {
       const bool on_bar = io.MousePos.x >= bar_x0 - 10 * u && io.MousePos.x <= bar_x1 + 10 * u && io.MousePos.y >= a.y &&
                           io.MousePos.y < b.y;
-      if (on_bar && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && OverRow(a, b, list_a, list_b)) dragging_ = i;
+      if (on_bar && Pressed() && OverRow(a, b, list_a, list_b)) dragging_ = i;
       if (dragging_ == i && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         row_ = i;
         const float f = std::clamp((io.MousePos.x - bar_x0) / bar_w, 0.0f, 1.0f);

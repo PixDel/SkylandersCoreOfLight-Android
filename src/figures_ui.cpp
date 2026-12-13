@@ -1,5 +1,7 @@
 #include "figures_ui.h"
+
 #include "hints.h"
+#include "touch_scroll.h"
 
 #include <algorithm>
 #include <cctype>
@@ -856,7 +858,7 @@ void FiguresScreen::Draw(float width, float height) {
     const float w = tab_width(i);
     const ImVec2 a{tx, top}, b{tx + w, top + 40 * u};
     if (io.MousePos.x >= a.x && io.MousePos.x < b.x && io.MousePos.y >= a.y && io.MousePos.y < b.y &&
-        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        Pressed()) {
       tab_ = tab_list[size_t(i)];
       selected_ = 0;
     }
@@ -901,7 +903,7 @@ void FiguresScreen::Draw(float width, float height) {
       const float w = TextWidth(bold_, chip_size, name) + (e > 0 ? 36 : 24) * u;
       const ImVec2 a{cx, chip_top}, b{cx + w, chip_top + 30 * u};
       if (io.MousePos.x >= a.x && io.MousePos.x < b.x && io.MousePos.y >= a.y && io.MousePos.y < b.y &&
-          ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+          Pressed()) {
         element_ = e;
         selected_ = 0;
       }
@@ -1610,7 +1612,7 @@ void FiguresScreen::DrawManage(float width, float height, float u) {
   for (int k = 0; k < count; ++k) {
     const ImVec2 p{x + float(k) * (bw + 20 * u), by}, q{p.x + bw, p.y + bh};
     if (io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y &&
-        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        Pressed()) {
       at = k;
       clicked = true;
     }

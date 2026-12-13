@@ -1,5 +1,7 @@
 #include "profiles_ui.h"
+
 #include "hints.h"
+#include "touch_scroll.h"
 
 #include <cmath>
 #include <cctype>
@@ -288,7 +290,7 @@ void ProfilesScreen::Draw(float width, float height) {
     const bool hovered = io.MousePos.x >= x && io.MousePos.x < x + card_w && io.MousePos.y >= y0 &&
                          io.MousePos.y < y0 + card_h;
     if (mode_ == Mode::kList && hovered && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) selected_ = i;
-    if (mode_ == Mode::kList && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (mode_ == Mode::kList && hovered && Pressed()) {
       clicked = selected_ == i;
       selected_ = i;
     }
@@ -337,7 +339,7 @@ void ProfilesScreen::Draw(float width, float height) {
       const std::string text = std::string(actions[k].pad) + "  " + actions[k].label;
       Text(dl, bold_, ts, {a.x + (bw - TextWidth(bold_, ts, text)) * 0.5f, a.y + (bh - ts) * 0.5f - 1 * u}, kWhite,
            text);
-      if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) *actions[k].hit = true;
+      if (over && Pressed()) *actions[k].hit = true;
     }
   }
 
@@ -571,7 +573,7 @@ void ProfilesScreen::Draw(float width, float height) {
             osk_row_ = r;
             osk_col_ = c;
           }
-          if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+          if (hover && Pressed()) {
             osk_row_ = r;
             osk_col_ = c;
             press(r, c);

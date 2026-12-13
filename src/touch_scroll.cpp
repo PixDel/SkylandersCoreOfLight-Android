@@ -104,8 +104,21 @@ bool OverRow(ImVec2 a, ImVec2 b, ImVec2 list_a, ImVec2 list_b) {
   return ImGui::IsMouseHoveringRect(a, b, false) && ImGui::IsMouseHoveringRect(list_a, list_b, false);
 }
 
+namespace {
+double g_taken_press = -1.0;  // the press (its time) a button acted on when it went down
+}  // namespace
+
+bool Pressed() {
+  if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left)) return false;
+  g_taken_press = ImGui::GetIO().MouseClickedTime[ImGuiMouseButton_Left];
+  return true;
+}
+
 bool Tapped() {
   if (!ImGui::IsMouseReleased(ImGuiMouseButton_Left)) return false;
+  // That press already did something (a button that acts when pressed): its lift is no second tap on whatever the
+  // press opened or uncovered.
+  if (ImGui::GetIO().MouseClickedTime[ImGuiMouseButton_Left] == g_taken_press) return false;
   // Let go far from where it went down: a swipe (Android's back gesture from the edge too), no tap.
   if (ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] > 32.0f * 32.0f) return false;
   if (g_drag.list && g_drag.scrolled) return false;

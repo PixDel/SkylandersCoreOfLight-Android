@@ -1,5 +1,7 @@
 #include "launcher_ui.h"
+
 #include "hints.h"
+#include "touch_scroll.h"
 
 #include <algorithm>
 #include <atomic>
@@ -714,7 +716,7 @@ bool LauncherUi::DrawCrashReport(float width, float height) {
     dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
     const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (270 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
-    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    return over && Pressed();
   };
   const bool yes = button(a.x + 50 * u, "A", Rgba(70, 170, 70), german_ ? "Problem melden" : "Report it");
   const bool no = button(b.x - 320 * u, "B", Rgba(200, 60, 60), german_ ? "Schlie\xC3\x9F" "en" : "Close");
@@ -1469,7 +1471,7 @@ bool LauncherUi::DrawWiiuRemove(float width, float height) {
     dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
     const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (260 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
-    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    return over && Pressed();
   };
   const bool yes = button(a.x + 60 * u, "A", Rgba(70, 170, 70), german_ ? "Herausnehmen" : "Take out");
   const bool no = button(b.x - 320 * u, "B", Rgba(200, 60, 60), german_ ? "Behalten" : "Keep");
@@ -1642,7 +1644,7 @@ bool LauncherUi::DrawLanguage(float width, float height) {
       const char* now = german_ ? "jetzt" : "now";
       Text(dl, regular_, 20 * u, {q.x - 24 * u - TextWidth(regular_, 20 * u, now), p.y + 12 * u}, kGold, now);
     }
-    if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = r;
+    if (over && Pressed()) clicked = r;
   }
   const char* note = language_for_sc_
                          ? (german_ ? "Ein paar Minuten; Spielst\xC3\xA4nde bleiben. Zur\xC3\xBC" "ck geht es hier jederzeit."
@@ -1767,7 +1769,7 @@ bool LauncherUi::DrawProfileBadge(float width, float u) {
   auto pad_hover = [&](ImVec2 a, ImVec2 b) {
     if (!ImGui::IsMouseHoveringRect(a, b)) return;
     dl->AddRectFilled({a.x - 4 * u, a.y - 4 * u}, {b.x + 4 * u, b.y + 4 * u}, Rgba(255, 210, 90, 40), 13 * u);
-    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) pad_clicked_ = true;
+    if (Pressed()) pad_clicked_ = true;
   };
   float px = left - 26 * u;
   for (int pad = int(kMaxPads) - 1; pad >= 0; --pad) {
@@ -1834,7 +1836,7 @@ bool LauncherUi::DrawProfileBadge(float width, float u) {
       const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 2.5f);
       dl->AddEllipseFilled({m.x, m.y - 6 * u}, {9 * u, 4 * u}, Rgba(150, 210, 255, int(60 + 80 * pulse)));
     }
-    if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (over && Pressed()) {
       const std::string game = selected_ < AllGames().size()
                                    ? (german_ ? AllGames()[selected_].name_de : AllGames()[selected_].name_en)
                                    : std::string();
@@ -1852,7 +1854,7 @@ bool LauncherUi::DrawProfileBadge(float width, float u) {
     px = a.x - 8 * u;
   }
   badge_left_ = px;  // DrawUpdateAll keeps left of it
-  return hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+  return hovered && Pressed();
 }
 
 bool LauncherUi::Draw(float width, float height) {
@@ -2141,7 +2143,7 @@ bool LauncherUi::DrawQuitConfirm(float width, float height) {
     dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
     const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (220 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
-    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    return over && Pressed();
   };
   const bool yes = button(a.x + 50 * u, "A", Rgba(70, 170, 70), german_ ? "Beenden" : "Quit");
   const bool no = button(b.x - 270 * u, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
@@ -2187,7 +2189,7 @@ bool LauncherUi::DrawImportQuestion(float width, float height) {
     dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
     const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (280 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
-    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    return over && Pressed();
   };
   const bool replace = button(a.x + 50 * u, "A", Rgba(70, 170, 70), german_ ? "Ersetzen" : "Replace");
   const bool keep = button(b.x - 330 * u, "B", Rgba(200, 60, 60), german_ ? "Meine behalten" : "Keep mine");
@@ -2261,7 +2263,7 @@ bool LauncherUi::DrawExportGame(float width, float height) {
     Text(dl, bold_, 24 * u, {p.x + 24 * u, p.y + 9 * u}, usable ? kWhite : kDim, label.c_str());
     Text(dl, regular_, 20 * u, {q.x - 24 * u - TextWidth(regular_, 20 * u, right.c_str()), p.y + 12 * u},
          r == games ? kGold : kDim, right.c_str());
-    if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = r;
+    if (over && Pressed()) clicked = r;
   }
   const char* note = german_ ? "Wer die Datei importiert, bekommt diese Spielst\xC3\xA4nde statt seiner; seine werden "
                                "vorher gesichert."
@@ -2558,7 +2560,7 @@ bool LauncherUi::DrawDriverPicker(float width, float height) {
     Text(dl, bold_, 23 * u, {p.x + 24 * u, p.y + 8 * u}, in_use ? kGold : kWhite, label.c_str());
     Text(dl, regular_, 19 * u, {q.x - 24 * u - TextWidth(regular_, 19 * u, right.c_str()), p.y + 11 * u},
          in_use ? kGold : kDim, right.c_str());
-    if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = r;
+    if (over && Pressed()) clicked = r;
   }
   // What is going on: the list, a download, a failure.
   std::string status;
@@ -2656,7 +2658,7 @@ bool LauncherUi::DrawOneGameImportQuestion(float width, float height) {
     dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
     const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (280 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
-    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    return over && Pressed();
   };
   const bool replace = button(a.x + 50 * u, "A", Rgba(70, 170, 70), german_ ? "Ersetzen" : "Replace");
   const bool back = button(b.x - 330 * u, "B", Rgba(200, 60, 60), german_ ? "Abbrechen" : "Cancel");
@@ -2704,7 +2706,7 @@ bool LauncherUi::DrawReimportQuestion(float width, float height) {
     dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
     const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (280 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
-    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    return over && Pressed();
   };
   const bool again = button(a.x + 50 * u, "A", Rgba(70, 170, 70), german_ ? "Disc einlesen" : "Add the disc");
   const bool later = button(b.x - 330 * u, "B", Rgba(200, 60, 60), german_ ? "Sp\xC3\xA4ter" : "Later");
@@ -2763,7 +2765,7 @@ bool LauncherUi::DrawRemoveQuestion(float width, float height) {
     if (chosen) dl->AddRect(p, q, kGold, 16 * u, 0, 2 * u);
     const float w = TextWidth(bold_, 22 * u, label) + 2 * 0.62f * 22 * u + 22 * u * 0.4f;
     ButtonHint(dl, bold_, 22 * u, {p.x + (button_w - w) * 0.5f, p.y + 13 * u}, pad, col, label);
-    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    return over && Pressed();
   };
   const float gap = (bw - 3 * button_w) / 4;
   const bool keep = button(a.x + gap, "A", Rgba(70, 170, 70), german_ ? "Spielst\xC3\xA4nde behalten" : "Keep the saves", true);
@@ -2844,7 +2846,7 @@ bool LauncherUi::DrawUpdateConfirm(float width, float height) {
     dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
     const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (260 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
-    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    return over && Pressed();
   };
   const bool yes = button(a.x + 50 * u, "A", Rgba(70, 170, 70), german_ ? "Aktualisieren" : "Update");
   const bool no = button(b.x - 310 * u, "B", Rgba(200, 60, 60), german_ ? "Erst spielen" : "Play first");
@@ -3163,7 +3165,7 @@ bool LauncherUi::DrawUpdatesFound(float width, float height) {
     dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
     const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (260 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
-    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    return over && Pressed();
   };
   const bool yes = button(a.x + 60 * u, "A", Rgba(70, 170, 70), german_ ? "Herunterladen" : "Download");
   const bool no = button(b.x - 320 * u, "B", Rgba(200, 60, 60), german_ ? "Sp\xC3\xA4ter" : "Later");
@@ -3338,7 +3340,7 @@ void LauncherUi::DrawUpdateAll(float width, float u) {
     x += HintGlyph(dl, bold_, size, {x, a.y + 11 * u}, "LT", Rgba(80, 90, 140), "U") + size * 0.4f;
   }
   Text(dl, bold_, size, {x, a.y + 11 * u}, update_total_ ? kWhite : kGold, label.c_str());
-  if (!update_total_ && ((over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) ||
+  if (!update_total_ && ((over && Pressed()) ||
                          ImGui::IsKeyPressed(ImGuiKey_GamepadL2, false) || ImGui::IsKeyPressed(ImGuiKey_U, false))) {
     StartUpdateAll();
   }
@@ -3694,7 +3696,7 @@ bool LauncherUi::DrawOldData(float width, float height) {
     dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
     const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (300 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
-    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    return over && Pressed();
   };
   const bool yes = button(a.x + 60 * u, "A", Rgba(200, 60, 60), german_ ? "Alte l\xC3\xB6schen" : "Delete old ones");
   const bool no = button(b.x - 360 * u, "B", Rgba(70, 120, 200), german_ ? "Behalten" : "Keep them");
@@ -3906,7 +3908,7 @@ bool LauncherUi::DrawHubUpdate(float width, float height) {
     dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
     const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (260 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
-    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    return over && Pressed();
   };
   const bool yes = button(a.x + 60 * u, "A", Rgba(70, 170, 70),
                           appimage_ ? (german_ ? "Release-Seite" : "Release page")
@@ -4460,7 +4462,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
     // finger on a card opens its settings (what the right mouse button does on a PC).
     static size_t touch_card = SIZE_MAX;
     static bool touch_long = false;
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (hovered && Pressed()) {
       touch_card = i;
       touch_long = false;
     }
@@ -4481,7 +4483,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
       touch_card = SIZE_MAX;
     }
 #else
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (hovered && Pressed()) {
       if (selected_ == i) Start(i);
       selected_ = i;
     }
@@ -4570,7 +4572,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
       const char* line = german_ ? "Noch keine Disc eingelesen  \xC2\xB7  X: Disc einlesen (ISO oder Ordner)"
                                  : "No disc set up yet  \xC2\xB7  X: add a disc (ISO or folder)";
       Text(dl, bold_, 22 * u, {a.x + (bw - TextWidth(bold_, 22 * u, line)) * 0.5f, a.y + 19 * u}, kWhite, line);
-      if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) OpenDiscBrowser();
+      if (over && Pressed()) OpenDiscBrowser();
     }
   }
   // The chosen game's settings are read ahead (the game takes a few seconds to name them).
