@@ -21,8 +21,9 @@ import android.view.View;
  * overlay made every game frame wait for a UI-thread repaint).
  *
  * The look: dark glass with a coloured rim for A B X Y (filled with their colour while held),
- * pills for the shoulders and triggers, small round icons along the top, and a soft stick. While
- * the controls are being arranged (flag 32), the game dims and "Done" / "Default" show in the middle.
+ * pills for the shoulders and triggers, small round icons along the top, two soft sticks and a d-pad.
+ * While the controls are being arranged (flag 32), the game dims and "Done" / "Buttons" / "Default" show
+ * in the middle; "Buttons" opens chips that show or hide each control.
  */
 public class TouchOverlayView extends View implements Choreographer.FrameCallback {
     private static native void nativeSetViewSize(int width, int height);
@@ -43,7 +44,21 @@ public class TouchOverlayView extends View implements Choreographer.FrameCallbac
     private static final int EYE = 12, MENU = 10, PORTAL = 11, BACK = 8, START = 9;
     private static final int TAIL = 8 + 3 * 13;  // the stick's resting place, then the two pills
 
-    private final float[] state = new float[TAIL + 8];
+    // What a game library with a right stick adds (nativeGetState): offsets into the state.
+    private static final int EXTRA = TAIL + 8;
+    private static final int SHOWN = EXTRA, DPAD_HELD = EXTRA + 1, CHOOSING = EXTRA + 2, L3 = EXTRA + 3, R3 = EXTRA + 6,
+                             DPAD = EXTRA + 9, RIGHT = EXTRA + 12, RIGHT_KNOB = EXTRA + 15, CHOOSE_PILL = EXTRA + 18,
+                             BACK_PILL = EXTRA + 21, CHIPS = EXTRA + 24, END = EXTRA + 30;
+    private static final int BIT_L3 = 13, BIT_R3 = 14, BIT_DPAD = 15, BIT_STICK = 16, BIT_RIGHT = 17;
+    // The chips, as the native side orders them (kChips), four in a row: the control each one shows or hides.
+    private static final int[] CHIP_CONTROLS = {0, 1, 2, 3, 4, 5, 6, 7, BIT_L3, BIT_R3, BIT_DPAD, PORTAL, BACK, START,
+                                                BIT_STICK, BIT_RIGHT};
+    private static final String[] CHIP_EN = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "L3", "R3", "D-pad", "Portal",
+                                             "Back", "Start", "Left stick", "Right stick"};
+    private static final String[] CHIP_DE = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "L3", "R3", "Steuerkreuz",
+                                             "Portal", "Back", "Start", "Linker Stick", "Rechter Stick"};
+
+    private final float[] state = new float[END];
     private final float[] last = new float[state.length];
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -214,6 +229,115 @@ public class TouchOverlayView extends View implements Choreographer.FrameCallbac
         canvas.drawCircle(x, y, r * 1.18f, dash);
     }
 
+    // A stick: a soft ring at its place and the knob under the thumb (inside the ring), with a letter for the right one.
+    private void stick(Canvas canvas, float bx, float by, float sr, float kx, float ky, boolean active, String letter) {
+        float dx = kx - bx, dy = ky - by;
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        if (len > sr && len > 0) {
+            kx = bx + dx / len * sr;
+            ky = by + dy / len * sr;
+        }
+        float a = active ? 1.0f : 0.7f;
+        fill.setColor(Color.WHITE);  // opaque: a shader is drawn with the paint's alpha
+        fill.setShader(new RadialGradient(bx, by, sr, new int[] {alpha(GLASS, 0.5f * a), alpha(GLASS, 1.1f * a),
+                                                               alpha(GLASS, 1.4f * a)},
+                                          new float[] {0f, 0.8f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawCircle(bx, by, sr, fill);
+        fill.setShader(null);
+        stroke.setStrokeWidth(Math.max(2f, sr * 0.035f));
+        stroke.setColor(alpha(Color.WHITE, 0.9f * a));
+        canvas.drawCircle(bx, by, sr, stroke);
+        // Four small marks: the directions.
+        fill.setColor(alpha(Color.WHITE, 0.9f * a));
+        for (int i = 0; i < 4; i++) {
+            double an = i * Math.PI / 2;
+            float cx = bx + (float) Math.cos(an) * sr * 0.8f, cy = by + (float) Math.sin(an) * sr * 0.8f;
+            canvas.drawCircle(cx, cy, sr * 0.04f, fill);
+        }
+        float kr = sr * 0.42f;
+        fill.setColor(alpha(Color.BLACK, 0.4f));
+        canvas.drawCircle(kx, ky + kr * 0.12f, kr, fill);
+        fill.setColor(Color.WHITE);  // opaque: a shader is drawn with the paint's alpha
+        fill.setShader(new RadialGradient(kx - kr * 0.3f, ky - kr * 0.35f, kr * 1.4f,
+                                          alpha(Color.WHITE, active ? 3f : 2.4f),
+                                          alpha(Color.rgb(150, 160, 185), active ? 3f : 2.4f),
+                                          Shader.TileMode.CLAMP));
+        canvas.drawCircle(kx, ky, kr, fill);
+        fill.setShader(null);
+        stroke.setStrokeWidth(Math.max(2f, kr * 0.08f));
+        stroke.setColor(alpha(Color.WHITE, 2.4f));
+        canvas.drawCircle(kx, ky, kr, stroke);
+        if (letter != null) label(canvas, letter, kx, ky, kr * 0.95f, alpha(GLASS, 2.2f));
+    }
+
+    // The d-pad: a glass cross with an arrow on each arm, the held ones lit (1 up, 2 down, 4 left, 8 right).
+    private void dpad(Canvas canvas, float x, float y, float r, int heldDirections) {
+        float w = r * 0.34f, round = r * 0.14f;
+        path.reset();
+        path.addRoundRect(new RectF(x - w, y - r, x + w, y + r), round, round, Path.Direction.CW);
+        Path across = new Path();
+        across.addRoundRect(new RectF(x - r, y - w, x + r, y + w), round, round, Path.Direction.CW);
+        path.op(across, Path.Op.UNION);
+        fill.setShader(null);
+        fill.setColor(alpha(GLASS, 1.2f));
+        canvas.drawPath(path, fill);
+        stroke.setStrokeWidth(Math.max(2f, r * 0.04f));
+        stroke.setColor(alpha(Color.WHITE, 0.9f));
+        canvas.drawPath(path, stroke);
+        int[] bits = {1, 8, 2, 4};  // up, right, down, left: a quarter turn each
+        for (int i = 0; i < 4; i++) {
+            boolean on = (heldDirections & bits[i]) != 0;
+            canvas.save();
+            canvas.rotate(i * 90f, x, y);
+            if (on) {
+                fill.setColor(alpha(Color.rgb(230, 234, 245), 1.2f));
+                rect.set(x - w, y - r, x + w, y - w);
+                canvas.drawRoundRect(rect, round, round, fill);
+            }
+            path.reset();
+            path.moveTo(x, y - r * 0.82f);
+            path.lineTo(x - r * 0.17f, y - r * 0.56f);
+            path.lineTo(x + r * 0.17f, y - r * 0.56f);
+            path.close();
+            fill.setColor(on ? alpha(GLASS, 2.2f) : alpha(Color.WHITE, 1.8f));
+            canvas.drawPath(path, fill);
+            canvas.restore();
+        }
+    }
+
+    // Which controls are shown: a chip for each, bright with a tick while it is.
+    private void chips(Canvas canvas, int shown, boolean german) {
+        canvas.drawColor(Color.argb(190, 8, 12, 24));
+        float w = last[CHIPS + 4], h = last[CHIPS + 5];
+        label(canvas, german ? "Antippen, was zu sehen sein soll" : "Tap what you want to see", getWidth() * 0.5f,
+              last[CHIPS + 1] - h * 2.6f, h * 0.85f, Color.WHITE);
+        for (int i = 0; i < CHIP_CONTROLS.length; i++) {
+            float x = last[CHIPS] + last[CHIPS + 2] * (i % 4), y = last[CHIPS + 1] + last[CHIPS + 3] * (i / 4);
+            boolean on = (shown & (1 << CHIP_CONTROLS[i])) != 0;
+            rect.set(x - w, y - h, x + w, y + h);
+            fill.setShader(null);
+            fill.setColor(on ? Color.argb(240, 52, 92, 190) : Color.argb(200, 34, 40, 60));
+            canvas.drawRoundRect(rect, h, h, fill);
+            stroke.setStrokeWidth(Math.max(2f, h * 0.07f));
+            stroke.setColor(on ? Color.WHITE : Color.argb(110, 255, 255, 255));
+            canvas.drawRoundRect(rect, h, h, stroke);
+            String name = (german ? CHIP_DE : CHIP_EN)[i];
+            float size = h * 0.72f;
+            text.setTextSize(size);
+            float room = w * 1.3f, wide = text.measureText(name);
+            if (wide > room) size *= room / wide;
+            label(canvas, name, x + h * 0.25f, y, size, on ? Color.WHITE : Color.argb(150, 255, 255, 255));
+            if (on) {
+                stroke.setStrokeWidth(Math.max(3f, h * 0.13f));
+                float tx = x - w + h * 0.62f;
+                canvas.drawLine(tx - h * 0.22f, y, tx - h * 0.04f, y + h * 0.2f, stroke);
+                canvas.drawLine(tx - h * 0.04f, y + h * 0.2f, tx + h * 0.28f, y - h * 0.22f, stroke);
+            }
+        }
+        editPill(canvas, last[BACK_PILL], last[BACK_PILL + 1], last[BACK_PILL + 2], german ? "Weiter" : "OK",
+                 Color.argb(235, 60, 160, 80));
+    }
+
     private void editPill(Canvas canvas, float x, float y, float r, String s, int color) {
         rect.set(x - r * 2.6f, y - r * 1.3f, x + r * 2.6f, y + r * 1.3f);
         fill.setShader(null);
@@ -252,9 +376,11 @@ public class TouchOverlayView extends View implements Choreographer.FrameCallbac
         if ((flags & 2) == 0) return;
         // touch_controls = menu: only the Menu and Portal buttons (the rest is on a controller).
         boolean menuOnly = (flags & 16) != 0;
+        // A game library from before the right stick says nothing about what is shown: all it has.
+        int shown = last[CHIPS + 4] > 0 ? (int) last[SHOWN] : (1 << EYE) - 1 | 1 << BIT_STICK;
 
         for (int c = 0; c < EYE; c++) {
-            if (menuOnly && c != MENU && c != PORTAL) continue;
+            if (menuOnly && c != MENU && c != PORTAL || (shown & (1 << c)) == 0) continue;
             float x = last[8 + 3 * c], y = last[9 + 3 * c], r = last[10 + 3 * c];
             boolean isHeld = !editing && (held & (1 << c)) != 0;
             if (editing) editOutline(canvas, x, y, c >= 4 && c <= 7 ? r * 1.15f : r);
@@ -274,67 +400,55 @@ public class TouchOverlayView extends View implements Choreographer.FrameCallbac
         }
 
         if (!menuOnly) {
-            // The stick: a soft ring where the thumb went down and a knob under it; at rest at its place.
-            boolean stickActive = !editing && (flags & 8) != 0;
-            float sr = last[7];
-            float bx, by, kx, ky;
-            if (stickActive) {
-                bx = last[3]; by = last[4]; kx = last[5]; ky = last[6];
-                float dx = kx - bx, dy = ky - by;
-                float len = (float) Math.sqrt(dx * dx + dy * dy);
-                if (len > sr && len > 0) {
-                    kx = bx + dx / len * sr;
-                    ky = by + dy / len * sr;
-                }
-            } else {
-                bx = kx = last[TAIL];
-                by = ky = last[TAIL + 1];
+            for (int i = 0; i < 2; i++) {  // L3, R3: the sticks pressed
+                int bit = i == 0 ? BIT_L3 : BIT_R3, at = i == 0 ? L3 : R3;
+                if ((shown & (1 << bit)) == 0) continue;
+                boolean isHeld = !editing && (held & (1 << bit)) != 0;
+                float x = last[at], y = last[at + 1], r = last[at + 2];
+                if (editing) editOutline(canvas, x, y, r);
+                roundButton(canvas, x, y, r, Color.rgb(230, 234, 245), isHeld, false);
+                label(canvas, i == 0 ? "L3" : "R3", x, y, r * 0.8f, isHeld ? alpha(GLASS, 2.2f) : alpha(Color.WHITE, 2f));
+            }
+            if ((shown & (1 << BIT_DPAD)) != 0) {
+                if (editing) editOutline(canvas, last[DPAD], last[DPAD + 1], last[DPAD + 2] * 0.95f);
+                dpad(canvas, last[DPAD], last[DPAD + 1], last[DPAD + 2], editing ? 0 : (int) last[DPAD_HELD]);
+            }
+            if ((shown & (1 << BIT_STICK)) != 0) {
+                boolean active = !editing && (flags & 8) != 0;
+                float sr = last[7];
+                // Held: the ring where the game library has it (its place; an older library's follows the thumb).
+                float bx = active ? last[3] : last[TAIL], by = active ? last[4] : last[TAIL + 1];
                 if (bx <= 0 && by <= 0) {  // an older game library: its default place
-                    bx = kx = 2.0f * sr;
-                    by = ky = getHeight() - 2.0f * sr;
+                    bx = 2.0f * sr;
+                    by = getHeight() - 2.0f * sr;
                 }
+                if (editing) editOutline(canvas, bx, by, sr * 0.9f);
+                if (sr > 0) stick(canvas, bx, by, sr, active ? last[5] : bx, active ? last[6] : by, active, null);
             }
-            if (editing) editOutline(canvas, bx, by, sr * 0.9f);
-            float a = stickActive ? 1.0f : 0.7f;
-            fill.setColor(Color.WHITE);  // opaque: a shader is drawn with the paint's alpha
-            fill.setShader(new RadialGradient(bx, by, sr, new int[] {alpha(GLASS, 0.5f * a), alpha(GLASS, 1.1f * a),
-                                                                   alpha(GLASS, 1.4f * a)},
-                                              new float[] {0f, 0.8f, 1f}, Shader.TileMode.CLAMP));
-            canvas.drawCircle(bx, by, sr, fill);
-            fill.setShader(null);
-            stroke.setStrokeWidth(Math.max(2f, sr * 0.035f));
-            stroke.setColor(alpha(Color.WHITE, 0.9f * a));
-            canvas.drawCircle(bx, by, sr, stroke);
-            // Four small marks: the directions.
-            fill.setColor(alpha(Color.WHITE, 0.9f * a));
-            for (int i = 0; i < 4; i++) {
-                double an = i * Math.PI / 2;
-                float cx = bx + (float) Math.cos(an) * sr * 0.8f, cy = by + (float) Math.sin(an) * sr * 0.8f;
-                canvas.drawCircle(cx, cy, sr * 0.04f, fill);
+            if ((shown & (1 << BIT_RIGHT)) != 0 && last[RIGHT + 2] > 0) {
+                boolean active = !editing && last[RIGHT_KNOB + 2] != 0;
+                float bx = last[RIGHT], by = last[RIGHT + 1], sr = last[RIGHT + 2];
+                if (editing) editOutline(canvas, bx, by, sr * 0.9f);
+                stick(canvas, bx, by, sr, active ? last[RIGHT_KNOB] : bx, active ? last[RIGHT_KNOB + 1] : by, active, "R");
             }
-            float kr = sr * 0.42f;
-            fill.setColor(alpha(Color.BLACK, 0.4f));
-            canvas.drawCircle(kx, ky + kr * 0.12f, kr, fill);
-            fill.setColor(Color.WHITE);  // opaque: a shader is drawn with the paint's alpha
-            fill.setShader(new RadialGradient(kx - kr * 0.3f, ky - kr * 0.35f, kr * 1.4f,
-                                              alpha(Color.WHITE, stickActive ? 3f : 2.4f),
-                                              alpha(Color.rgb(150, 160, 185), stickActive ? 3f : 2.4f),
-                                              Shader.TileMode.CLAMP));
-            canvas.drawCircle(kx, ky, kr, fill);
-            fill.setShader(null);
-            stroke.setStrokeWidth(Math.max(2f, kr * 0.08f));
-            stroke.setColor(alpha(Color.WHITE, 2.4f));
-            canvas.drawCircle(kx, ky, kr, stroke);
         }
 
         if (editing) {
             // The game's menu language when the game says it (flag 64), else the device's.
             boolean german = this.german || (flags & 64) != 0;
+            if (last[CHOOSING] != 0) {
+                chips(canvas, shown, german);
+                return;
+            }
             float dx = last[TAIL + 2], dy = last[TAIL + 3], dr = last[TAIL + 4];
             float fx = last[TAIL + 5], fy = last[TAIL + 6], fr = last[TAIL + 7];
-            label(canvas, german ? "Tasten und Stick an ihren Platz ziehen" : "Drag the buttons and the stick into place",
+            label(canvas, german ? "Tasten und Sticks an ihren Platz ziehen" : "Drag the buttons and the sticks into place",
                   getWidth() * 0.5f, dy - dr * 3.4f, dr * 0.9f, Color.WHITE);
             editPill(canvas, dx, dy, dr, german ? "Fertig" : "Done", Color.argb(235, 60, 160, 80));
+            if (last[CHOOSE_PILL + 2] > 0) {
+                editPill(canvas, last[CHOOSE_PILL], last[CHOOSE_PILL + 1], last[CHOOSE_PILL + 2],
+                         german ? "Tasten" : "Buttons", Color.argb(235, 52, 92, 190));
+            }
             editPill(canvas, fx, fy, fr, german ? "Standard" : "Default", Color.argb(235, 70, 80, 110));
         }
     }

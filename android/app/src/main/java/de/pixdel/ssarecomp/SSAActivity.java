@@ -39,6 +39,14 @@ public class SSAActivity extends SDLActivity {
 
     @Override
     protected void onCreate(android.os.Bundle savedInstanceState) {
+        // In Core of Light without a game (its launcher brought a game forward that was just ending): nothing to run.
+        // It would load the launcher's own library and come back again and again.
+        if (extra("libs") == null && getPackageName().equals("de.pixdel.coreoflight")) {
+            Log.w(TAG, "no game to run: closed");
+            finishAndRemoveTask();
+            android.os.Process.killProcess(android.os.Process.myPid());
+            return;
+        }
         super.onCreate(savedInstanceState);
         preferDisplayRate(displayRate());
         if (secondScreenWanted()) secondScreen = new SecondScreen(this);

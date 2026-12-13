@@ -107,17 +107,21 @@ public final class Bridge {
     public static String startGame(String key, String libs, String rom, String userData, String config, String[] args) {
         Context c = context();
         if (!new File(libs, "libmain.so").isFile()) return "the game's package is not installed (" + libs + ")";
-        // One game at a time: the game's activity is a single instance, a second start would land in the running one.
-        if (gameRunning()) {
-            showGame();
-            return "a game is already running";
-        }
-        // A run that only writes the game's settings list (it ends by itself): not brought back to the front.
+        boolean settingsRun = false;
         if (args != null) {
             for (String a : args) {
-                if (a != null && a.startsWith("--settings_schema")) settingsRunAt = android.os.SystemClock.elapsedRealtime();
+                if (a != null && a.startsWith("--settings_schema")) settingsRun = true;
             }
         }
+        // A run that only writes a game's settings list (after an update) ends by itself within seconds: waited for.
+        // Brought to the front instead, its activity would come back in a new process that knows no game.
+        if (settingsRunRecently()) endSettingsRun(8000);
+        // One game at a time: the game's activity is a single instance, a second start would land in the running one.
+        if (gameRunning()) {
+            if (!settingsRun) showGame();
+            return "a game is already running";
+        }
+        settingsRunAt = settingsRun ? android.os.SystemClock.elapsedRealtime() : 0;
         Intent i = new Intent();
         i.setClassName(c.getPackageName(), "de.pixdel.ssarecomp.SSAActivity");
         i.putExtra("game", key);
@@ -140,7 +144,18 @@ public final class Bridge {
 
     private static volatile long settingsRunAt;
 
-    /** A game was started only for its settings list in the last 40 s. */
+    /** Waits until the settings list's run has ended; one that hangs is ended after `ms`. */
+    private static void endSettingsRun(long ms) {
+        long until = android.os.SystemClock.elapsedRealtime() + ms;
+        while (gameRunning() && android.os.SystemClock.elapsedRealtime() < until) android.os.SystemClock.sleep(50);
+        int pid = gamePid();
+        if (pid == 0) return;
+        Log.w(TAG, "the settings list's run hangs: ended");
+        android.os.Process.killProcess(pid);
+        for (int i = 0; i < 40 && gameRunning(); ++i) android.os.SystemClock.sleep(50);
+    }
+
+    /** A game was started only for its settings list in the last 40 s (and no game since). */
     static boolean settingsRunRecently() {
         return settingsRunAt != 0 && android.os.SystemClock.elapsedRealtime() - settingsRunAt < 40000;
     }
@@ -151,7 +166,7 @@ public final class Bridge {
      * affinity, so ActivityManager.getAppTasks doesn't see it).
      */
     public static boolean showGame() {
-        if (!gameRunning()) return false;
+        if (settingsRunRecently() || !gameRunning()) return false;
         Context c = context();
         Intent i = new Intent();
         i.setClassName(c.getPackageName(), "de.pixdel.ssarecomp.SSAActivity");
@@ -258,14 +273,18 @@ public final class Bridge {
 
     /** A game's process (":game") is running. */
     public static boolean gameRunning() {
+        return gamePid() != 0;
+    }
+
+    private static int gamePid() {
         Context c = context();
         ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
         List<ActivityManager.RunningAppProcessInfo> list = am != null ? am.getRunningAppProcesses() : null;
-        if (list == null) return false;
+        if (list == null) return 0;
         String game = c.getPackageName() + ":game";
         for (ActivityManager.RunningAppProcessInfo p : list) {
-            if (game.equals(p.processName)) return true;
+            if (game.equals(p.processName)) return p.pid;
         }
-        return false;
+        return 0;
     }
 }
