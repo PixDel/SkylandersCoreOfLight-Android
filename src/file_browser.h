@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "touch_scroll.h"
 #include "disc_search.h"
 
 struct ImFont;
@@ -112,7 +113,7 @@ class FileBrowser {
   std::filesystem::path folder_, last_folder_, chosen_;
   std::vector<Entry> entries_;
   int selected_ = 0;
-  int scroll_ = 0;  // the first entry shown; follows the chosen one only when it leaves the view
+  ListScroll scroll_;  // the list's (touch_scroll.h): follows the chosen entry only when it leaves the view
   std::string message_;
   std::shared_ptr<DiscSearch> search_;  // the running or last search; the list shows it while set
   bool searching_view_ = false;

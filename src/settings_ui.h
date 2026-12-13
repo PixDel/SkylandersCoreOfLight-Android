@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "game_settings.h"
+#include "touch_scroll.h"
 
 struct ImFont;
 
@@ -73,9 +74,8 @@ class SettingsScreen {
   int page_ = 0, row_ = 0;
   // The first row shown: it follows the chosen row only when that leaves the view (a list centred
   // on it jumped under a resting mouse). The wheel's turns not yet a whole row (a touchpad's).
-  int scroll_ = 0;
+  ListScroll scroll_;  // the rows' (touch_scroll.h)
   int dragging_ = -1;  // the slider row the mouse drags (#24), until the button is up
-  float wheel_ = 0.0f;
   // Changed settings: cvar -> (category, type, value).
   struct Pending {
     std::string category, type, value;

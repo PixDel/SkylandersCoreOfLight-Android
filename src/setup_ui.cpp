@@ -103,8 +103,15 @@ bool Right() {
 bool Accept() { return Once(ImGuiKey_Enter) || Once(ImGuiKey_KeypadEnter) || Once(ImGuiKey_GamepadFaceDown); }
 // A tap (or click) on a row or button: it is chosen and pressed at once, as A on it would (a touch screen has no
 // way to move the selection first).
+// A tap (or click) on [a, b]: let go there after pressing there, without dragging away. On the release, so a
+// finger that slips off or swipes doesn't press what it started on.
 bool Tapped(ImVec2 a, ImVec2 b) {
-  return ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsMouseHoveringRect(a, b, false);
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!ImGui::IsMouseReleased(ImGuiMouseButton_Left) || !ImGui::IsMouseHoveringRect(a, b, false)) return false;
+  const ImVec2 p = io.MouseClickedPos[ImGuiMouseButton_Left];
+  const float slack = 24.0f;
+  return p.x >= a.x && p.x < b.x && p.y >= a.y && p.y < b.y &&
+         io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < slack * slack;
 }
 bool Back() { return Once(ImGuiKey_Escape) || Once(ImGuiKey_GamepadFaceRight); }
 

@@ -150,7 +150,8 @@ fs::path FileBrowser::TakeChosen() { return std::exchange(chosen_, {}); }
 
 void FileBrowser::List(const fs::path& folder) {
   entries_.clear();
-  selected_ = scroll_ = 0;
+  selected_ = 0;
+  scroll_ = {};
   folder_ = folder;
   if (folder.empty()) {
     // The disc search first, then the usual places, then every drive.
@@ -417,21 +418,19 @@ void FileBrowser::Draw(float width, float height) {
   }
   if (pressed(ImGuiKey_PageUp) || pressed(ImGuiKey_GamepadL1)) selected_ = std::max(0, selected_ - rows);
   if (pressed(ImGuiKey_PageDown) || pressed(ImGuiKey_GamepadR1)) selected_ = std::min(n - 1, selected_ + rows);
-  if (io.MouseWheel != 0) selected_ = std::clamp(selected_ - int(io.MouseWheel) * 3, 0, std::max(0, n - 1));
-  // The view follows the chosen entry only when it leaves it (centred on it, the list jumped under
-  // a resting mouse).
-  if (selected_ < scroll_) scroll_ = selected_;
-  if (selected_ >= scroll_ + rows) scroll_ = selected_ - rows + 1;
-  scroll_ = std::clamp(scroll_, 0, std::max(0, n - rows));
-  const int first = scroll_;
+  // The view follows the chosen entry only when it leaves it; a finger drags the list (a phone's), the wheel
+  // scrolls it, and a tap opens what it lands on.
+  const ImVec2 list_a{left, list_top}, list_b{width - left, list_top + float(rows) * row_h};
+  const int first = ScrollRows(scroll_, selected_, n, row_h, list_a, list_b, true);
   int clicked = -1;
-  for (int i = first; i < std::min(n, first + rows); ++i) {
+  dl->PushClipRect(list_a, list_b, true);
+  for (int i = first; i < n; ++i) {
     const Entry& e = entries_[i];
-    const ImVec2 a{left, list_top + float(i - first) * row_h}, b{width - left, a.y + row_h - 6 * u};
-    const bool over = io.MousePos.x >= a.x && io.MousePos.x < b.x && io.MousePos.y >= a.y && io.MousePos.y < b.y;
-    if (over && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) selected_ = i;
-    if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-      if (selected_ == i) clicked = i;
+    const ImVec2 a{left, list_top + float(i) * row_h - scroll_.pos}, b{width - left, a.y + row_h - 6 * u};
+    if (a.y >= list_b.y) break;
+    if (MouseHovers(a, b, list_a, list_b)) selected_ = i;
+    if (OverRow(a, b, list_a, list_b) && Tapped()) {
+      clicked = i;
       selected_ = i;
     }
     const bool chosen = i == selected_;
@@ -456,6 +455,8 @@ void FileBrowser::Draw(float width, float height) {
     Text(dl, bold ? bold_ : regular_, 20 * u, {a.x + 54 * u, a.y + 9 * u}, col,
          FitStart(regular_, 20 * u, e.label, b.x - a.x - 70 * u));
   }
+  dl->PopClipRect();
+  DrawScrollBar(dl, scroll_, float(n) * row_h, list_a, list_b, width - left + 8 * u, 6 * u, Rgba(255, 255, 255, 70));
   if (searching_view_ && n == 0) {
     Text(dl, regular_, 19 * u, {left, list_top + row_h * 0.4f}, kDim,
          search_ && search_->done

@@ -73,6 +73,17 @@ public class CoreOfLightActivity extends SDLActivity {
         if (bottomScreen != null) bottomScreen.resume();
     }
 
+    /**
+     * Android's Back (the gesture, or the key on devices that send it here) goes one step back in the launcher, like
+     * Escape or B: main.cpp turns the key into Escape. SDL_ANDROID_TRAP_BACK_BUTTON (main.cpp) keeps SDL from closing
+     * the app on it.
+     */
+    @Override
+    public void onBackPressed() {
+        SDLActivity.onNativeKeyDown(android.view.KeyEvent.KEYCODE_BACK);
+        SDLActivity.onNativeKeyUp(android.view.KeyEvent.KEYCODE_BACK);
+    }
+
     @Override
     protected String[] getLibraries() {
         return new String[] {"c++_shared", "SDL3", "main"};

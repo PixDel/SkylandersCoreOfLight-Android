@@ -131,6 +131,7 @@ set(COREOFLIGHT_SOURCES
   src/language_import.cpp
   src/zip_extract.cpp
   src/drivers.cpp
+  src/touch_scroll.cpp
   src/wua_unpack.cpp
   src/wiiu_figures.cpp
   ${IMGUI_DIR}/imgui.cpp

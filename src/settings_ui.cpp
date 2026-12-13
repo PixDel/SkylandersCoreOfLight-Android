@@ -85,8 +85,8 @@ void SettingsScreen::Open(const std::string& title, SettingsLoader* loader, std:
   loader_ = loader;
   edit_.reset();
   page_ = page;  // Draw keeps it within the pages
-  row_ = scroll_ = 0;
-  wheel_ = 0.0f;
+  row_ = 0;
+  scroll_ = {};
   changes_.clear();
   original_.clear();
   confirm_discard_ = false;
@@ -431,52 +431,27 @@ void SettingsScreen::Draw(float width, float height) {
   const float list_top = top + 66 * u;
   const float list_w = std::min(width * 0.58f, 760 * u);
   const float row_h = 50 * u;
-  const int visible = std::max(1, int((bottom - list_top - 20 * u) / row_h));
-  // The mouse wheel scrolls the view a row per notch and leaves the choice where it is.
-  if (!asking) {
-    wheel_ += io.MouseWheel;
-    const int steps = int(wheel_);
-    wheel_ -= float(steps);
-    scroll_ -= steps;
-  }
-#ifdef __ANDROID__
-  // Touch: a finger dragged up or down over the rows scrolls them (a row a row's height); a tap acts on lifting.
-  static bool list_drag = false;
-  static int list_drag_scroll = 0;
-  if (!asking && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && io.MousePos.x >= left && io.MousePos.x < left + list_w &&
-      io.MousePos.y >= list_top && io.MousePos.y < bottom) {
-    list_drag = true;
-    list_drag_scroll = scroll_;
-  }
-  const float touch_dy = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f).y;
-  const bool touch_moved = std::fabs(touch_dy) > 20 * u ||
-                           std::fabs(ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f).x) > 20 * u;
-  if (list_drag && dragging_ < 0 && ImGui::IsMouseDown(ImGuiMouseButton_Left) && std::fabs(touch_dy) > 20 * u) {
-    scroll_ = list_drag_scroll - int(std::lround(touch_dy / row_h));
-  }
-  const bool touch_tap = list_drag && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !touch_moved;
-  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) list_drag = false;
-#endif
-  if (follow) {
-    if (row_ < scroll_) scroll_ = row_;
-    if (row_ >= scroll_ + visible) scroll_ = row_ - visible + 1;
-  }
-  scroll_ = std::clamp(scroll_, 0, std::max(0, n - visible));
-  const int first = scroll_;
-  for (int i = first; i < std::min(n, first + visible); ++i) {
+  const float list_bottom = list_top + std::max(1.0f, std::floor((bottom - list_top - 20 * u) / row_h)) * row_h;
+  const ImVec2 list_a{left - 4 * u, list_top}, list_b{left + list_w + 4 * u, list_bottom};
+  // A finger drags the rows like a phone's list (a slider's bar keeps its drag); a tap acts on lifting. The keys
+  // and the pad scroll their choice into view.
+  if (follow) scroll_.followed = -1;
+  const int first = ScrollRows(scroll_, row_, n, row_h, list_a, list_b, !asking && dragging_ < 0);
+  dl->PushClipRect(list_a, list_b, true);
+  for (int i = first; i < n; ++i) {
     const GameSetting& s = settings[i];
-    const float y = list_top + (i - first) * row_h;
+    const float y = list_top + float(i) * row_h - scroll_.pos;
+    if (y >= list_bottom) break;
     const ImVec2 a{left, y}, b{left + list_w, y + row_h - 8 * u};
-    const bool hovered = !asking && io.MousePos.x >= a.x && io.MousePos.x < b.x && io.MousePos.y >= a.y &&
-                         io.MousePos.y < b.y;
-    if (hovered && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) row_ = i;
+    const bool hovered = !asking && OverRow(a, b, list_a, list_b);
+    if (!asking && MouseHovers(a, b, list_a, list_b)) row_ = i;
     const bool slider = s.slider_max > s.slider_min;
     // A slider's bar on the right of its row: a click or a drag on it sets the value.
     const float bar_w = 220 * u, bar_x1 = b.x - 40 * u, bar_x0 = bar_x1 - bar_w;
     if (slider && Enabled(s) && !asking) {
       const bool on_bar = io.MousePos.x >= bar_x0 - 10 * u && io.MousePos.x <= bar_x1 + 10 * u && io.MousePos.y >= a.y &&
                           io.MousePos.y < b.y;
-      if (on_bar && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) dragging_ = i;
+      if (on_bar && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && OverRow(a, b, list_a, list_b)) dragging_ = i;
       if (dragging_ == i && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         row_ = i;
         const float f = std::clamp((io.MousePos.x - bar_x0) / bar_w, 0.0f, 1.0f);
@@ -485,12 +460,9 @@ void SettingsScreen::Draw(float width, float height) {
     }
     // A left click steps forward, on the "<" left of the value back (Core of Light #172: a tap on
     // the "<" went forward, 30 -> 60 -> 120); see the value's place below.
-#ifdef __ANDROID__
-    const bool left_click = hovered && !slider && touch_tap;
+    // On the release (a tap), so that a drag that starts on a row only scrolls.
+    const bool left_click = hovered && !slider && Tapped();
     if (left_click) row_ = i;  // no hover move came before the tap
-#else
-    const bool left_click = hovered && !slider && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-#endif
     if (hovered && !slider && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
       row_ = i;
       Step(-1);
@@ -532,15 +504,17 @@ void SettingsScreen::Draw(float width, float height) {
       Text(dl, bold_, vs, {b.x - 28 * u, y + 10 * u}, kDim, ">");
     }
   }
+  dl->PopClipRect();
   // Small arrows at the list's right end when rows are hidden above or below: the launcher's
   // settings go on past the screen (export and import at the end), which nothing showed before.
   const float arrow_x = left + list_w - 26 * u;
-  if (first > 0) {
+  DrawScrollBar(dl, scroll_, float(n) * row_h, list_a, list_b, left + list_w + 8 * u, 6 * u, Rgba(255, 255, 255, 70));
+  if (scroll_.pos > 0.5f) {
     const float ay = list_top - 6 * u;
     dl->AddTriangleFilled({arrow_x - 9 * u, ay}, {arrow_x + 9 * u, ay}, {arrow_x, ay - 10 * u}, kDim);
   }
-  if (first + visible < n) {
-    const float ay = list_top + visible * row_h;
+  if (float(n) * row_h - scroll_.pos > list_bottom - list_top + 0.5f) {
+    const float ay = list_bottom;
     dl->AddTriangleFilled({arrow_x - 9 * u, ay}, {arrow_x + 9 * u, ay}, {arrow_x, ay + 10 * u}, kDim);
   }
   // The explanation.

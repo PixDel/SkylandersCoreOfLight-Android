@@ -1040,6 +1040,11 @@ int main(int argc, char* argv[]) {
   if (opts.test_crash) TriggerTestCrash();
 
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+#ifdef __ANDROID__
+  // Android's Back (gesture or key) comes as a key (CoreOfLightActivity.onBackPressed) instead of closing the app:
+  // the event loop below makes it Escape, one step back.
+  SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+#endif
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
     coreoflight::HubError(std::string("launcher: SDL_Init failed: ") + SDL_GetError());
     return 1;
@@ -1179,6 +1184,13 @@ int main(int argc, char* argv[]) {
       // A finger lifted leaves no pointer behind: else the row under the last tap kept the selection (hover).
       if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.which == SDL_TOUCH_MOUSEID) {
         ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+      }
+#endif
+#ifdef __ANDROID__
+      // Back is Escape everywhere in the launcher: one step back (a screen, a setup step, a question).
+      if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
+          event.key.scancode == SDL_SCANCODE_AC_BACK && !event.key.repeat) {
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, event.type == SDL_EVENT_KEY_DOWN);
       }
 #endif
       if (event.type == SDL_EVENT_QUIT) running = false;
