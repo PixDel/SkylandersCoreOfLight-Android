@@ -17,6 +17,7 @@
 #include <mutex>
 #endif
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <fstream>
@@ -451,8 +452,10 @@ std::optional<Release> FetchLatestRelease(const std::string& repo, const std::st
   return best;
 }
 
-// Mr. Purple's Turnip builds (drivers.h): his releases, each with one .zip (".adpkg.zip"), the tag naming the build
-// ("vturnip_mrpurple_T29-toasted.adpkg" -> "Turnip T29").
+// Mr. Purple's Turnip builds (drivers.h): his releases with their .zip files (".adpkg.zip"), each named by its file
+// ("turnip_mrpurple_T31v1-toasted.adpkg.zip" -> "Turnip T31v1"). Since T31 a release can hold two builds: "T31v1"
+// for native ports (these games), plain "T31" for emulators; and "T31v2" is a release of its own. By the tag alone
+// both T31 releases were "Turnip T31", and only the first file of each was listed (the emulators' one).
 std::vector<DriverRelease> FetchDriverReleases(size_t limit, bool* answered) {
   if (answered) *answered = false;
   std::vector<DriverRelease> out;
@@ -472,22 +475,31 @@ std::vector<DriverRelease> FetchDriverReleases(size_t limit, bool* answered) {
   for (const Json& r : releases.items) {
     if (out.size() >= limit) break;
     if (const Json* draft = r.Get("draft"); draft && draft->flag) continue;
-    const std::string tag = r.String("tag_name");
-    std::string name = tag;
-    for (size_t i = 0; i + 1 < tag.size(); ++i) {  // the build's number: "T29"
-      if (tag[i] == 'T' && std::isdigit(static_cast<unsigned char>(tag[i + 1]))) {
+    // The build in a name: "T29", "T31v1" (empty: none).
+    auto build_of = [](const std::string& text) -> std::string {
+      for (size_t i = 0; i + 1 < text.size(); ++i) {
+        if (text[i] != 'T' || !std::isdigit(static_cast<unsigned char>(text[i + 1]))) continue;
         size_t j = i + 1;
-        while (j < tag.size() && std::isdigit(static_cast<unsigned char>(tag[j]))) ++j;
-        name = "Turnip " + tag.substr(i, j - i);
-        break;
+        while (j < text.size() && std::isdigit(static_cast<unsigned char>(text[j]))) ++j;
+        if (j + 1 < text.size() && text[j] == 'v' && std::isdigit(static_cast<unsigned char>(text[j + 1]))) {
+          ++j;
+          while (j < text.size() && std::isdigit(static_cast<unsigned char>(text[j]))) ++j;
+        }
+        return text.substr(i, j - i);
       }
-    }
+      return {};
+    };
+    const std::string tag = r.String("tag_name");
     const Json* assets = r.Get("assets");
+    std::vector<DriverRelease> builds;
     for (size_t i = 0; assets && i < assets->items.size(); ++i) {
       const Json& a = assets->items[i];
       const std::string asset = a.String("name");
       if (!asset.ends_with(".zip")) continue;
-      DriverRelease d{name, r.String("published_at").substr(0, 10), asset, a.String("browser_download_url"), 0, {}};
+      std::string build = build_of(asset);
+      if (build.empty()) build = build_of(tag);
+      const std::string name = build.empty() ? tag : "Turnip " + build;
+      DriverRelease d{name, r.String("published_at").substr(0, 10), asset, a.String("browser_download_url"), 0, {}, {}};
       if (std::string digest = a.String("digest"); digest.starts_with("sha256:") && digest.size() == 7 + 64) {
         d.sha256 = digest.substr(7);
         for (char& c : d.sha256) c = char(std::tolower(static_cast<unsigned char>(c)));
@@ -495,10 +507,20 @@ std::vector<DriverRelease> FetchDriverReleases(size_t limit, bool* answered) {
       if (const Json* size = a.Get("size"); size && size->kind == Json::Kind::kNumber) {
         d.size = std::strtoull(size->text.c_str(), nullptr, 10);
       }
-      if (!d.url.empty()) out.push_back(std::move(d));
-      break;
+      if (!d.url.empty()) builds.push_back(std::move(d));
     }
+    // Two builds in one release: the "v1" one is for native ports, the other for emulators (his notes for T31).
+    if (builds.size() > 1) {
+      for (DriverRelease& d : builds) {
+        d.meant_for = d.name.ends_with("v1") ? "ports" : "emulators";
+        d.name += d.meant_for == "ports" ? " (Recomp)" : " (Emulator)";  // the owner's wish, 2026-12-13
+      }
+      std::stable_sort(builds.begin(), builds.end(),
+                       [](const DriverRelease& a, const DriverRelease& b) { return a.meant_for == "ports" && b.meant_for != "ports"; });
+    }
+    for (DriverRelease& d : builds) out.push_back(std::move(d));
   }
+  if (out.size() > limit) out.resize(limit);
   return out;
 }
 

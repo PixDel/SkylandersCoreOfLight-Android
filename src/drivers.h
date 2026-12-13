@@ -27,6 +27,9 @@ struct DriverRelease {
   std::string url;      // its browser_download_url
   uint64_t size = 0;    // bytes
   std::string sha256;   // GitHub's digest of it, lower-case hex; empty if GitHub gave none
+  // What its maker says it is for, when a release has two builds (T31: "T31v1" for native ports like these games,
+  // plain "T31" for emulators): "ports", "emulators" or empty. Its name then ends in " (Recomp)" or " (Emulator)".
+  std::string meant_for;
 };
 
 // His releases with a .zip, newest first, at most `limit`; empty without an answer (`answered` false) or without
