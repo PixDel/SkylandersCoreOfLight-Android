@@ -48,6 +48,13 @@ public class SSAActivity extends SDLActivity {
             return;
         }
         super.onCreate(savedInstanceState);
+        // The bars away before the first layout: the game's surface was first made without the navigation bar's 55 rows,
+        // and the picture stayed that much too low, with a black strip on top and its bottom cut off (Ayn Thor).
+        getWindow().getDecorView().setSystemUiVisibility(android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         preferDisplayRate(displayRate());
         if (secondScreenWanted()) secondScreen = new SecondScreen(this);
         watchDriver();
@@ -194,7 +201,7 @@ public class SSAActivity extends SDLActivity {
             args.add("--user_data_root=" + userData);
         }
         args.add("--config_file=" + config().getAbsolutePath());
-        args.add("--gpu_backend=vulkan");
+        // No gpu_backend here: the settings file chooses the renderer (Standard or New Vulkan), both run on Vulkan.
         // Mesa Turnip (MIT) for Adreno GPUs (Qualcomm's own driver draws the 3D scene flat): the one Core of Light
         // downloaded or took from a file into files/drivers (src/drivers.h). The game says it if it doesn't load.
         File driver = driverFile();
