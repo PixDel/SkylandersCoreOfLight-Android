@@ -37,8 +37,7 @@ The *Renderer* row in a game's graphics settings chooses:
 | **New Vulkan** | the original, by [mitch030504](https://github.com/mitch030504) | the original's fast renderer; first choice here for Giants and Swap Force |
 | **NativeX** | this Android version, from [NativeXRenderer](https://github.com/Panchovix/NativeXRenderer) by Panchovix | first choice here for Spyro's Adventure and Trap Team |
 
-Measured on an AYN Thor (limit 60 FPS), *NativeX* is clearly faster in Spyro's Adventure: about 44 instead of 25 FPS at the original size.
-In the other three games the two are about equal.
+Measured on an AYN Thor (limit 60 FPS), *New Vulkan* and *NativeX* are about equally fast in all four games.
 
 ## Getting started
 
