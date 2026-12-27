@@ -34,10 +34,11 @@ The *Renderer* row in a game's graphics settings chooses:
 | Name | By | What it is |
 |---|---|---|
 | **Standard** | the original | copies the Xbox 360's graphics chip; tested the most, slower |
-| **New Vulkan** | the original, by [mitch030504](https://github.com/mitch030504) | the original's fast renderer; first choice here for Giants and Swap Force |
-| **NativeX** | this Android version, from [NativeXRenderer](https://github.com/Panchovix/NativeXRenderer) by Panchovix | first choice here for Spyro's Adventure and Trap Team |
+| **New Vulkan** | the original, by [mitch030504](https://github.com/mitch030504) | the original's fast renderer; first choice here for all four games |
+| **NativeX** | this Android version, from [NativeXRenderer](https://github.com/Panchovix/NativeXRenderer) by Panchovix | a second fast renderer, experimental |
 
 Measured on an AYN Thor (limit 60 FPS), *New Vulkan* and *NativeX* are about equally fast in all four games.
+On another device it can be different, so a tip before a game starts suggests trying both. It can be turned off for each game.
 
 ## Getting started
 

@@ -779,15 +779,9 @@ bool StartGameInstall(size_t game, const fs::path& setup, std::string_view langu
       const fs::path first = stage / toml.filename();
       WriteGameSetting(first, "Graphics", "frame_rate_limit", "int", "30");
       WriteGameSetting(first, "Graphics", "scene_size", "string", "");
-      // The faster renderer for each game, measured on the Ayn Thor on 2026-12-27: Giants and Swap Force are as fast
-      // with tsapZ's New Vulkan; Spyro's Adventure is faster with NativeXRenderer (42 instead of 27 FPS at 840x528), and
-      // for Trap Team, equally fast with both, it is the one its packages up to 0.2.4 have.
-      const std::string_view key = g.key;
-      if (key == "giants" || key == "swapforce") {
-        WriteGameSetting(first, "GPU", "gpu_backend", "string", "native");
-      } else {
-        WriteGameSetting(first, "NativeXRenderer", "native_x_renderer", "bool", "true");
-      }
+      // tsapZ's New Vulkan in all four (2026-12-27): on the Ayn Thor about as fast as NativeXRenderer, in Spyro's
+      // Adventure since its package 0.5.4. The tip before a game starts recommends it too (RendererHintFor, launcher_ui.cpp).
+      WriteGameSetting(first, "GPU", "gpu_backend", "string", "native");
       // An own graphics driver chosen in the launcher settings (drivers.h) draws this game too.
       if (!InstalledDriverName().empty()) WriteGameSetting(first, "UI/Vulkan", "vulkan_driver_choice", "string", "custom");
     }
