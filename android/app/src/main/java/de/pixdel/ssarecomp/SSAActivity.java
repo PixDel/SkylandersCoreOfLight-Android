@@ -54,6 +54,7 @@ public class SSAActivity extends SDLActivity {
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
         getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
+        hideBars();
         preferDisplayRate(displayRate());
         if (secondScreenWanted()) secondScreen = new SecondScreen(this);
         watchDriver();
@@ -62,6 +63,26 @@ public class SSAActivity extends SDLActivity {
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT));
         }
+    }
+
+    /**
+     * Android's bars hidden, the game behind them. SDL asks for that only once: back from another app or from standby
+     * the status bar stood over the picture (Ayn Thor). By Sheppple (SkylandersCoreOfLight-Android #1).
+     */
+    private void hideBars() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return;  // SDL's own flags
+        android.view.Window window = getWindow();
+        window.setDecorFitsSystemWindows(false);
+        android.view.WindowInsetsController bars = window.getDecorView().getWindowInsetsController();
+        if (bars == null) return;
+        bars.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        bars.hide(android.view.WindowInsets.Type.systemBars());
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideBars();
     }
 
     // The portal on a second screen (the Ayn Thor's lower one), SecondScreen.java.
