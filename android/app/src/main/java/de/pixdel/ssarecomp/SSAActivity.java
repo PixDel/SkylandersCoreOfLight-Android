@@ -48,13 +48,12 @@ public class SSAActivity extends SDLActivity {
             return;
         }
         super.onCreate(savedInstanceState);
-        // The bars away before the first layout: the game's surface was first made without the navigation bar's 55 rows,
-        // and the picture stayed that much too low, with a black strip on top and its bottom cut off (Ayn Thor).
-        getWindow().getDecorView().setSystemUiVisibility(android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        // No background behind Android's bars: the hidden status bar's was drawn over the game as a black strip, 55 rows
+        // high on the Ayn Thor.
+        // (Without the flag Android takes black, whatever the colour says.)
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
         preferDisplayRate(displayRate());
         if (secondScreenWanted()) secondScreen = new SecondScreen(this);
         watchDriver();
