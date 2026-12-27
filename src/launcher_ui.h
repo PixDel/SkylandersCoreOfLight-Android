@@ -455,6 +455,13 @@ class LauncherUi {
   void StartDriverInstall(const DriverRelease* release, const std::filesystem::path& file);
   void ApplyDriverChoice(bool custom);
   bool driver_picker_ = false;
+  // Android: which renderer to try, said before a game starts until the player ticks "don't show again" for that game
+  // (the owner's wish, 2026-12-27). A starts, X ticks, Y opens the game's settings, B goes back.
+  int ask_renderer_ = -1;                 // the game the hint is up for
+  bool renderer_hint_off_ = false;        // its tick
+  size_t renderer_hint_ok_ = SIZE_MAX;    // answered: this start goes through
+  bool RendererHintWanted(size_t index) const;
+  bool DrawRendererHint(float width, float height);
   size_t lossless_warned_ = SIZE_MAX;  // the game told once that frame generation lacks Lossless.dll
   int driver_row_ = 0;
   std::string driver_status_;  // the last failure, shown under the list

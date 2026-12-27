@@ -884,6 +884,13 @@ void LauncherUi::Start(size_t index) {
       return;
     }
   }
+  // The renderer to try, before the game; not while a friend waits, nor for a start with something of its own.
+  if (std::exchange(renderer_hint_ok_, SIZE_MAX) != index && !coop_starting_ && once_args_.empty() &&
+      coop_game_args_.empty() && RendererHintWanted(index)) {
+    ask_renderer_ = int(index);
+    renderer_hint_off_ = false;
+    return;
+  }
   music_.Stop();
   // The title update's package list in step with the Wii U figures (ImaginatorsRecomp #19): an update set up after
   // them, or the figures put in by an older launcher. Two short reads; a write only when they differ.
@@ -3149,6 +3156,163 @@ bool LauncherUi::DrawUpdateConfirm(float width, float height) {
   return true;
 }
 
+// --- The renderer to try, before a game starts (Android) ---------------------------------------
+
+namespace {
+
+// Average FPS on the AYN Thor at the original size with a limit of 60 (2026-12-27). Change them, and `best`, when the
+// games' packages change.
+struct RendererSpeed {
+  const char* place_en;
+  const char* place_de;
+  int new_vulkan, native_x;
+};
+struct RendererHint {
+  std::string_view key;  // games.h Game::key
+  const char* best;
+  std::vector<RendererSpeed> speeds;
+};
+
+const RendererHint* RendererHintFor(std::string_view key) {
+  static const std::vector<RendererHint> hints = {
+      {"ssa", "New Vulkan", {{"First level", "Erstes Level", 42, 44}, {"Hub, walking around", "Hub-World, beim Laufen", 55, 50}}},
+      {"giants", "New Vulkan", {{"Hub", "Hub-World", 60, 60}}},
+      {"swapforce", "New Vulkan", {{"Hub", "Hub-World", 58, 58}}},
+      {"trapteam", "New Vulkan", {{"First level", "Erstes Level", 42, 41}}},
+  };
+  for (const RendererHint& hint : hints) {
+    if (hint.key == key) return &hint;
+  }
+  return nullptr;
+}
+
+std::string RendererHintSetting(size_t index) { return std::string("renderer_hint_off_") + AllGames()[index].key; }
+
+// What the game's Renderer row stands on (its settings file, as the game reads it: New Vulkan goes first).
+const char* RendererNow(const Found& f) {
+  auto is = [&](const char* key, std::string_view a, std::string_view b) {
+    const auto it = f.settings.find(key);
+    return it != f.settings.end() && (it->second == a || it->second == b);
+  };
+  if (is("gpu_backend", "native", "\"native\"")) return "New Vulkan";
+  return is("native_x_renderer", "true", "1") ? "NativeX" : "Standard";
+}
+
+}  // namespace
+
+bool LauncherUi::RendererHintWanted(size_t index) const {
+#ifdef __ANDROID__
+  if (!RendererHintFor(AllGames()[index].key)) return false;
+  const auto values = ReadIni(HubSettingsFile());
+  const auto it = values.find(RendererHintSetting(index));
+  return it == values.end() || it->second != "true";
+#else
+  (void)index;
+  return false;
+#endif
+}
+
+bool LauncherUi::DrawRendererHint(float width, float height) {
+  const size_t index = size_t(ask_renderer_);
+  const RendererHint* hint = index < found_.size() ? RendererHintFor(AllGames()[index].key) : nullptr;
+  if (!hint) {
+    ask_renderer_ = -1;
+    return true;
+  }
+  const float bw0 = 900, bh0 = 396 + 30 * float(hint->speeds.size());
+  // The largest text size still leaves the whole panel on the screen.
+  const float u = std::min({UiScale(width, height), width / (bw0 + 60), height / (bh0 + 60)});
+  ImGui::SetNextWindowPos({0, 0});
+  ImGui::SetNextWindowSize({width, height});
+  ImGui::Begin("rendererhint", nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground |
+                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                   ImGuiWindowFlags_NoNav);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  DrawBackdrop(dl, width, height, index < background_art_.size() ? background_art_[index] : std::filesystem::path());
+  const float bw = bw0 * u, bh = bh0 * u;
+  const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
+  DrawQuestionPanel(dl, width, height, a, b, u);
+  const Game& game = AllGames()[index];
+  const float left = a.x + 44 * u;
+  auto middle = [&](ImFont* font, float size, float y, ImU32 col, const std::string& text) {
+    Text(dl, font, size, {(width - TextWidth(font, size, text.c_str())) * 0.5f, y}, col, text.c_str());
+  };
+  middle(bold_, 32 * u, a.y + 24 * u, kGold, (german_ ? "Renderer-Tipp: " : "Renderer tip: ") + std::string(german_ ? game.name_de : game.name_en));
+  middle(bold_, 24 * u, a.y + 72 * u, kWhite, (german_ ? "Meine Empfehlung: " : "My recommendation: ") + std::string(hint->best));
+  middle(regular_, 19 * u, a.y + 104 * u, kDim, (german_ ? "Gerade eingestellt: " : "Set now: ") + std::string(RendererNow(found_[index])));
+  // The measurements: a line for each place, a column for each renderer.
+  float y = a.y + 146 * u;
+  const float col1 = a.x + 500 * u, col2 = a.x + 700 * u;
+  Text(dl, regular_, 18 * u, {left, y}, kDim, german_ ? "Gemessen auf dem AYN Thor" : "Measured on the AYN Thor");
+  Text(dl, bold_, 20 * u, {col1, y - 1 * u}, kGold, "New Vulkan");
+  Text(dl, bold_, 20 * u, {col2, y - 1 * u}, kGold, "NativeX");
+  for (const RendererSpeed& speed : hint->speeds) {
+    y += 30 * u;
+    Text(dl, regular_, 20 * u, {left, y}, kWhite, german_ ? speed.place_de : speed.place_en);
+    Text(dl, regular_, 20 * u, {col1, y}, kWhite, (std::to_string(speed.new_vulkan) + " FPS").c_str());
+    Text(dl, regular_, 20 * u, {col2, y}, kWhite, (std::to_string(speed.native_x) + " FPS").c_str());
+  }
+  y += 42 * u;
+  const char* text = german_ ? "Auf deinem Ger\xC3\xA4t kann der andere besser laufen. Probier am besten beide aus: in den "
+                               "Einstellungen des Spiels unter Grafik, Zeile Renderer."
+                             : "On your device the other one may run better. Best try both: in the game's settings under "
+                               "Graphics, the Renderer row.";
+  dl->AddText(regular_, 20 * u, {left, y}, kWhite, text, nullptr, bw - 88 * u);
+  const ImGuiIO& io = ImGui::GetIO();
+  auto inside = [&](ImVec2 p, ImVec2 q) {
+    return io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
+  };
+  // The tick, a row to tap or X.
+  const char* off = german_ ? "F\xC3\xBCr dieses Spiel nicht mehr zeigen" : "Don't show this again for this game";
+  const float box = 28 * u, glyph = HintGlyphWidth(bold_, 22 * u, "X"), row_w = box + 14 * u + glyph + 9 * u + TextWidth(bold_, 22 * u, off);
+  const ImVec2 row{(width - row_w) * 0.5f, b.y - 134 * u};
+  const ImVec2 row_a{row.x - 14 * u, row.y - 10 * u}, row_b{row.x + row_w + 14 * u, row.y + box + 10 * u};
+  dl->AddRectFilled(row, {row.x + box, row.y + box}, Rgba(12, 23, 52), 6 * u);
+  dl->AddRect(row, {row.x + box, row.y + box}, renderer_hint_off_ || inside(row_a, row_b) ? kGold : Rgba(92, 128, 184), 6 * u, 0, 2 * u);
+  if (renderer_hint_off_) {
+    const ImVec2 tick[] = {{row.x + 6 * u, row.y + 15 * u}, {row.x + 12 * u, row.y + 21 * u}, {row.x + 23 * u, row.y + 8 * u}};
+    dl->AddPolyline(tick, 3, kGold, 0, 4 * u);
+  }
+  ButtonHint(dl, bold_, 22 * u, {row.x + box + 14 * u, row.y + 2 * u}, "X", Rgba(60, 110, 220), off);
+  const bool toggle = inside(row_a, row_b) && Pressed();
+  const float button_w = 258 * u, gap = (bw - 3 * button_w) / 4;
+  auto button = [&](int place, const char* pad, ImU32 col, const char* label) {
+    const ImVec2 p{a.x + gap + place * (button_w + gap), b.y - 72 * u}, q{p.x + button_w, b.y - 20 * u};
+    const bool over = inside(p, q);
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 23 * u, label) + HintGlyphWidth(bold_, 23 * u, pad) + 23 * u * 0.4f;
+    ButtonHint(dl, bold_, 23 * u, {p.x + (button_w - w) * 0.5f, p.y + 12 * u}, pad, col, label);
+    return over && Pressed();
+  };
+  const bool start = button(0, "A", Rgba(70, 170, 70), german_ ? "OK, starten" : "OK, start");
+  const bool settings = button(1, "Y", Rgba(200, 160, 40), german_ ? "Einstellungen" : "Settings");
+  const bool back = button(2, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
+  ImGui::End();
+  if (toggle || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false) || ImGui::IsKeyPressed(ImGuiKey_X, false)) {
+    renderer_hint_off_ = !renderer_hint_off_;
+    return true;
+  }
+  const bool go = start || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+  const bool set = settings || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false) || ImGui::IsKeyPressed(ImGuiKey_Y, false);
+  if (go || set) {
+    ask_renderer_ = -1;
+    if (renderer_hint_off_ && !WriteGameSetting(HubSettingsFile(), "Hub", RendererHintSetting(index), "bool", "true")) {
+      HubWarn("renderer hint: the tick could not be saved");
+    }
+    HubLog("renderer hint: " + std::string(game.key) + (go ? ", started" : ", settings") + (renderer_hint_off_ ? ", not again" : ""));
+    if (go) {
+      renderer_hint_ok_ = index;
+      Start(index);
+    } else {
+      OpenSettings(index);
+    }
+  } else if (back || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    ask_renderer_ = -1;
+  }
+  return true;
+}
+
 // --- Updates from GitHub Releases (updates.h) ------------------------------------------------
 
 namespace {
@@ -4624,6 +4788,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
   if (confirm_quit_) return DrawQuitConfirm(width, height);
   if (wiiu_remove_ || update_remove_) return DrawTakeOut(width, height);
   if (ask_update_ >= 0) return DrawUpdateConfirm(width, height);
+  if (ask_renderer_ >= 0) return DrawRendererHint(width, height);
   if (crash_code_ != 0) return DrawCrashReport(width, height);
   if (browser_.is_open()) {
     browser_.Draw(width, height);
