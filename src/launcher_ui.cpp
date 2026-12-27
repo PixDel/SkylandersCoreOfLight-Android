@@ -5,6 +5,7 @@
 
 #include <utility>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -2166,31 +2167,44 @@ bool LauncherUi::Draw(float width, float height) {
     }
     static std::string videos_of = "-";
     static bool videos_german = false;
-    if (video_game != videos_of || german_ != videos_german) {
+    // Only once the selection rests: going through the cards starts nothing on the way.
+    static std::string videos_next;
+    static double videos_next_since = 0.0;
+    if (video_game != videos_next) {
+      videos_next = video_game;
+      videos_next_since = now;
+    }
+    if ((video_game != videos_of || german_ != videos_german) && (video_game.empty() || now - videos_next_since > 0.3)) {
       videos_of = video_game;
       videos_german = german_;
       // Where the videos can't be played (Giants' early Bink 2): the game's Skylanders as the games left their
       // pictures (Pictures/<game>/<id>-<variant>.png, FigurePicture), in the catalog's order, with their names.
-      std::vector<std::string> pictures;
-      if (!video_game.empty()) {
-        const std::string game = AllGames()[selected_].name_en;
-        const std::filesystem::path roots[] = {ProfilePicturesDir(ActiveProfile()) / PathFromUtf8(game),
-                                               MainFiguresDir().parent_path() / "Pictures" / PathFromUtf8(game)};
-        for (const skylanders::portal::SkylanderInfo& info : skylanders::portal::AllSkylanders()) {
-          if (info.game != game) continue;
-          char name[32];
-          std::snprintf(name, sizeof(name), "%u-%u.png", unsigned(info.id), unsigned(info.variant));
-          for (const std::filesystem::path& root : roots) {
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(root / name, ec)) {
-              pictures.push_back((root / name).string());
-              pictures.emplace_back(info.name);
-              break;
+      // On a thread: hundreds of files looked for on the SD card would hold the frame up. A later choice wins.
+      static std::atomic<uint32_t> latest{0};
+      const uint32_t turn = ++latest;
+      const std::string game = video_game.empty() ? std::string() : AllGames()[selected_].name_en;
+      const std::array<std::filesystem::path, 2> roots = {
+          ProfilePicturesDir(ActiveProfile()) / PathFromUtf8(game),
+          MainFiguresDir().parent_path() / "Pictures" / PathFromUtf8(game)};
+      std::thread([turn, video_game, video_rom, game, roots, german = german_] {
+        std::vector<std::string> pictures;
+        if (!video_game.empty()) {
+          for (const skylanders::portal::SkylanderInfo& info : skylanders::portal::AllSkylanders()) {
+            if (info.game != game) continue;
+            char name[32];
+            std::snprintf(name, sizeof(name), "%u-%u.png", unsigned(info.id), unsigned(info.variant));
+            for (const std::filesystem::path& root : roots) {
+              std::error_code ec;
+              if (std::filesystem::is_regular_file(root / name, ec)) {
+                pictures.push_back((root / name).string());
+                pictures.emplace_back(info.name);
+                break;
+              }
             }
           }
         }
-      }
-      android::BottomVideos(video_game, video_rom, pictures, german_);
+        if (turn == latest) android::BottomVideos(video_game, video_rom, pictures, german);
+      }).detach();
     }
 #endif
     // The volume as the launcher's settings show it while they are open, before it is saved (#24).

@@ -1345,6 +1345,11 @@ int main(int argc, char* argv[]) {
   ImGuiIO& io = ImGui::GetIO();
   io.IniFilename = nullptr;
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NavEnableKeyboard;
+#ifdef __ANDROID__
+  // A held stick repeated after 0.275 s, 20 steps a second: a push of the thumb went over several cards.
+  io.KeyRepeatDelay = 0.5f;
+  io.KeyRepeatRate = 0.12f;
+#endif
   ImGui_ImplSDL3_InitForOpenGL(window, gl_context);
   ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
   ImGui_ImplOpenGL3_Init(glsl_version);
@@ -1492,6 +1497,10 @@ int main(int argc, char* argv[]) {
 
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
+#ifdef __ANDROID__
+    // A frame held up (a game's logo and fonts read) doesn't count as the stick held that long.
+    io.DeltaTime = std::min(io.DeltaTime, 0.05f);
+#endif
     coreoflight::UpdatePads(io);
     coreoflight::KeepClickedButton(io);
     if (ui->fullscreen() != is_fullscreen) {

@@ -57,6 +57,11 @@ final class BottomScreen {
     private volatile boolean sound;  // the videos' sound (two fingers), the title music paused meanwhile
     private boolean soundReported;
 
+    // Looks for the videos: hundreds of files opened on the SD card. On the main thread it held up the controller's
+    // events, and a stick already let go went on over the cards.
+    private final java.util.concurrent.ExecutorService search = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private String wanted = "";
+
     private void usePictures() {
         for (int i = 0; i + 1 < fallback.length; i += 2) {
             File f = new File(fallback[i]);
@@ -97,19 +102,30 @@ final class BottomScreen {
      */
     void select(String key, String rom, String[] pictures) {
         handler.post(() -> {
-            if (key.equals(game)) return;
-            if (!game.isEmpty()) position.put(game, current);
-            game = key;
-            names.clear();
-            videos = key.isEmpty() ? new ArrayList<>() : findVideos(key, new File(rom));
-            fallback = pictures;
-            if (videos.isEmpty()) usePictures();
-            Integer last = position.get(key);
-            current = last != null && last < videos.size() ? last : 0;
-            Log.i(TAG, "bottom screen: " + key + ", " + videos.size() + " videos");
-            if (presentation != null) play();
-            update();
+            if (key.equals(wanted)) return;
+            wanted = key;
+            search.execute(() -> {
+                List<File> found = key.isEmpty() ? new ArrayList<>() : findVideos(key, new File(rom));
+                handler.post(() -> {
+                    if (key.equals(wanted)) selected(key, found, pictures);
+                });
+            });
         });
+    }
+
+    private void selected(String key, List<File> found, String[] pictures) {
+        if (key.equals(game)) return;
+        if (!game.isEmpty()) position.put(game, current);
+        game = key;
+        names.clear();
+        videos = found;
+        fallback = pictures;
+        if (videos.isEmpty()) usePictures();
+        Integer last = position.get(key);
+        current = last != null && last < videos.size() ? last : 0;
+        Log.i(TAG, "bottom screen: " + key + ", " + videos.size() + " videos");
+        if (presentation != null) play();
+        update();
     }
 
     private void update() {
