@@ -780,8 +780,8 @@ bool StartGameInstall(size_t game, const fs::path& setup, std::string_view langu
       WriteGameSetting(first, "Graphics", "frame_rate_limit", "int", "30");
       WriteGameSetting(first, "Graphics", "scene_size", "string", "");
       // The faster renderer for each game, measured on the Ayn Thor on 2026-12-27: Giants and Swap Force are as fast
-      // with tsapZ's New Vulkan; Spyro's Adventure (42 instead of 27 FPS) and Trap Team at its smaller sizes run better
-      // with NativeXRenderer.
+      // with tsapZ's New Vulkan; Spyro's Adventure is faster with NativeXRenderer (42 instead of 27 FPS at 840x528), and
+      // Trap Team now and then stops drawing for good with New Vulkan (5 of 16 starts, none of 8 with NativeXRenderer).
       const std::string_view key = g.key;
       if (key == "giants" || key == "swapforce") {
         WriteGameSetting(first, "GPU", "gpu_backend", "string", "native");

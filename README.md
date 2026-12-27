@@ -177,7 +177,7 @@ The Android build: `tools/android/build.ps1` (Android NDK, Android SDK, JDK 17; 
 | Platform | Windows and Linux (SDL3, OpenGL) | **Android arm64** as well (SDL3, OpenGL ES 3, one APK: `android/`, `cmake/android.cmake`, `src/android/`) |
 | Games | all six | Spyro's Adventure, Giants, Swap Force and Trap Team (the four with an Android port); SuperChargers and Imaginators are left out on Android |
 | 3DS games | its own place on the start screen | left out: their packages are Windows programs |
-| Renderers | Standard (DirectX 12, Vulkan) and New Vulkan | Standard (Vulkan), tsapZ's **New Vulkan** as it is, and NativeXRenderer, this port's own from before New Vulkan |
+| Renderers | Standard (DirectX 12, Vulkan) and New Vulkan | Standard (Vulkan), tsapZ's **New Vulkan** as it is, and NativeXRenderer, this port's own from before New Vulkan. Known problem: Trap Team can stop drawing for good with New Vulkan (seen on the AYN Thor, cause not found yet), so it starts with NativeXRenderer |
 | Start screen | logo 152 units high, cards 1.9 times as high as wide | the same look with larger game cards (130 units, 1.65 times), smaller round places; a card's text is never smaller than 14 units ([proposed to tsapZ](https://github.com/tsapZ/SkylandersCoreOfLight/issues/333)) |
 | Size of text and buttons | "Handheld mode": on or off (10 %) | a setting with four sizes, Normal is 12 % larger |
 | Where games come from | setups / tarballs from tsapZ's repositories | ZIP packages of the Android ports (`<Repo>-<version>-android-arm64.zip`) from PixDel's `<Repo>-Android` releases, or put by hand into `Download/CoreOfLight` or `Download` (the newest one wins; `tools/android/game_package.py` makes them) |
