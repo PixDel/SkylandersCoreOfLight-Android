@@ -333,7 +333,7 @@ public class SSAActivity extends SDLActivity {
     }
 
     /** The game's language as its menus have it (user_language 3 = German, or language = german), else the device's. */
-    private boolean gameIsGerman() {
+    boolean gameIsGerman() {
         String user = configValue("user_language"), language = configValue("language");
         if ("3".equals(user) || "german".equals(language)) return true;
         if ((user == null || user.isEmpty()) && (language == null || language.isEmpty() || "auto".equals(language))) {

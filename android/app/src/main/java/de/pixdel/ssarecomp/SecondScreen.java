@@ -104,6 +104,7 @@ final class SecondScreen {
     private static final Object BACK = new Object();
 
     private final SSAActivity activity;
+    private final Context texts;  // the words in the game's language, as the portal's own (not the device's)
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final DisplayManager displays;
     private Presentation presentation;
@@ -137,6 +138,10 @@ final class SecondScreen {
 
     SecondScreen(SSAActivity activity) {
         this.activity = activity;
+        android.content.res.Configuration words = new android.content.res.Configuration(
+                activity.getResources().getConfiguration());
+        words.setLocale(activity.gameIsGerman() ? java.util.Locale.GERMAN : java.util.Locale.ENGLISH);
+        this.texts = activity.createConfigurationContext(words);
         this.displays = (DisplayManager) activity.getSystemService(Context.DISPLAY_SERVICE);
     }
 
@@ -198,7 +203,7 @@ final class SecondScreen {
             LinearLayout header = new LinearLayout(c);
             header.setGravity(Gravity.CENTER_VERTICAL);
             TextView title = new TextView(c);
-            title.setText(activity.getString(R.string.second_screen_heading));
+            title.setText(texts.getString(R.string.second_screen_heading));
             title.setTextColor(GOLD);
             title.setTypeface(font(c, true));
             title.setShadowLayer(dp(2), dp(1), dp(2), Color.argb(210, 4, 8, 24));
@@ -209,7 +214,7 @@ final class SecondScreen {
             status.setTypeface(font(c, false));
             status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             status.setGravity(Gravity.END);
-            status.setText(activity.getString(tabs.isEmpty() ? R.string.second_screen_waiting
+            status.setText(texts.getString(tabs.isEmpty() ? R.string.second_screen_waiting
                     : R.string.second_screen_title));
             header.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             combineButton = new TextView(c);
@@ -342,9 +347,9 @@ final class SecondScreen {
         }
         combineButton.setVisibility(any ? View.VISIBLE : View.GONE);
         if (status != null) status.setVisibility(combine ? View.INVISIBLE : View.VISIBLE);  // room for the button's text
-        combineButton.setText(!combine ? activity.getString(R.string.second_screen_combine)
-                : combineTop == null ? activity.getString(R.string.second_screen_combine_top)
-                : activity.getString(R.string.second_screen_combine_bottom, combineTop.name));
+        combineButton.setText(!combine ? texts.getString(R.string.second_screen_combine)
+                : combineTop == null ? texts.getString(R.string.second_screen_combine_top)
+                : texts.getString(R.string.second_screen_combine_bottom, combineTop.name));
         combineButton.setTextColor(combine ? Color.rgb(60, 35, 0) : Color.WHITE);
         combineButton.setBackground(rounded(combine ? GOLD : PANEL, combine ? GOLD : PANEL_EDGE, 18, 1));
     }
@@ -405,26 +410,38 @@ final class SecondScreen {
         Tab t = null;
         Row r = null;
         Character ch = null;
+        boolean more = false;  // a further kind of the tab before (its traps)
         for (String line : text.split("\n")) {
             String[] p = line.split("\t", -1);
             if (p.length < 2) continue;
             switch (p[0]) {
                 case "T":
                     if (p.length < 4) break;
+                    r = null;
+                    ch = null;
+                    // The portal menu's new look splits a game's figures into tabs of the same title (Skylanders,
+                    // traps); here they are one tab.
+                    more = t != null && t.kind.equals(p[1]) && t.title.equals(p[2]) && t.game.equals(p[3]);
+                    if (more) break;
                     t = new Tab();
                     t.kind = p[1];
                     t.title = p[2];
                     t.game = p[3];
                     out.add(t);
-                    r = null;
-                    ch = null;
                     break;
                 case "R":
                     if (t == null) break;
-                    r = new Row();
-                    r.element = p[1];
-                    t.rows.add(r);
                     ch = null;
+                    // Traps in one row without an element; a favourite sidekick joins its element's row.
+                    String element = more && "game".equals(t.kind) ? "" : p[1];
+                    r = null;
+                    if (more) {
+                        for (Row had : t.rows) if (had.element.equals(element)) r = had;
+                    }
+                    if (r != null) break;
+                    r = new Row();
+                    r.element = element;
+                    t.rows.add(r);
                     break;
                 case "C":
                     if (r == null || p.length < 5) break;
@@ -502,7 +519,7 @@ final class SecondScreen {
         }
         row = 0;
         recentStale = false;
-        if (status != null) status.setText(activity.getString(R.string.second_screen_title));
+        if (status != null) status.setText(texts.getString(R.string.second_screen_title));
         followPortal();
         updateCombine();
         rebuild();
@@ -642,7 +659,7 @@ final class SecondScreen {
             boolean on = i == row;
             View v;
             if (e.isEmpty()) {
-                v = word(c, activity.getString(R.string.second_screen_traps), on);
+                v = word(c, texts.getString(R.string.second_screen_traps), on);
             } else {
                 ImageView icon = new ImageView(c);
                 icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -673,8 +690,8 @@ final class SecondScreen {
         }
         if (status != null && !tabs.isEmpty()) {
             status.setText(t.recent() && t.entries.isEmpty()
-                    ? activity.getString(R.string.second_screen_nothing_recent)
-                    : open != null ? open.name : activity.getString(R.string.second_screen_title));
+                    ? texts.getString(R.string.second_screen_nothing_recent)
+                    : open != null ? open.name : texts.getString(R.string.second_screen_title));
         }
         if (adapter != null) adapter.notifyDataSetChanged();
     }
@@ -781,7 +798,7 @@ final class SecondScreen {
             count.setVisibility(View.GONE);
             if (item == BACK) {
                 image.setImageBitmap(null);
-                name.setText("← " + activity.getString(R.string.second_screen_back));
+                name.setText("← " + texts.getString(R.string.second_screen_back));
                 name.setTextColor(Color.WHITE);
                 image.setBackground(disc(PANEL, PANEL_EDGE, 1));
                 image.setForeground(null);
@@ -793,7 +810,7 @@ final class SecondScreen {
                 Character ch = (Character) item;
                 name.setText(ch.versions.size() > 1 ? ch.name : ch.versions.get(0).name);
                 if (ch.versions.size() > 1) {
-                    count.setText(activity.getString(R.string.second_screen_versions, ch.versions.size()));
+                    count.setText(texts.getString(R.string.second_screen_versions, ch.versions.size()));
                     count.setVisibility(View.VISIBLE);
                 }
             } else if (item instanceof Version) {
