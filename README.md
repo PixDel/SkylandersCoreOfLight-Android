@@ -73,7 +73,7 @@ These are Core of Light's own screens, without anything from the games.
    Copying or unpacking takes a few minutes per game (longer on a slow microSD card).
 5. Press **A** (or tap the card) to play.
 
-A game's first settings are the best picture: the game's original size, the faster native renderer for that game and 30 FPS, as on
+A game's first settings are the best picture: the game's original size, the better renderer for that game and 30 FPS, as on
 the console. If your device can't keep up, lower the **3D picture size** in the game's settings (**Y** on its card).
 
 **On the Ayn Thor all four games played well at these settings**, at 30 FPS, and depending on the game and the
@@ -155,7 +155,7 @@ the left half for the one before, two fingers for sound.
 
 ## Help
 
-- **The game is slow:** lower its 3D picture size (Y on its card, Graphics), or turn the native renderer off and on again to compare.
+- **The game is slow:** lower its 3D picture size (Y on its card, Graphics), or compare the other choices of *Renderer* there.
 - **A disc isn't recognised:** it must be an Xbox 360 disc of the game (USA or Europe); a folder must contain its `default.xex`.
 - **No room:** remove a game you aren't playing (its settings, last row); your figures stay.
 - **Not there yet:** the real USB Portal of Power (the virtual portal menu works), GPUs other than Adreno, and some
@@ -177,7 +177,7 @@ The Android build: `tools/android/build.ps1` (Android NDK, Android SDK, JDK 17; 
 | Platform | Windows and Linux (SDL3, OpenGL) | **Android arm64** as well (SDL3, OpenGL ES 3, one APK: `android/`, `cmake/android.cmake`, `src/android/`) |
 | Games | all six | Spyro's Adventure, Giants, Swap Force and Trap Team (the four with an Android port); SuperChargers and Imaginators are left out on Android |
 | 3DS games | its own place on the start screen | left out: their packages are Windows programs |
-| Renderers | Standard (DirectX 12, Vulkan) and New Vulkan | Standard (Vulkan), tsapZ's **New Vulkan** as it is, and NativeXRenderer, this port's own from before New Vulkan. Known problem: Trap Team can stop drawing for good with New Vulkan (seen on the AYN Thor, cause not found yet), so it starts with NativeXRenderer |
+| Renderers | Standard (DirectX 12, Vulkan) and New Vulkan | Standard (Vulkan), tsapZ's **New Vulkan** as it is, and **NativeX** ([NativeXRenderer](https://github.com/Panchovix/NativeXRenderer) by Panchovix, fitted to these games; in this port since before New Vulkan). One row *Renderer* in a game's settings chooses. Known problem: Trap Team can stop drawing for good with New Vulkan (seen on the AYN Thor, cause not found yet), so it starts with NativeX |
 | Start screen | logo 152 units high, cards 1.9 times as high as wide | the same look with larger game cards (130 units, 1.65 times), smaller round places; a card's text is never smaller than 14 units ([proposed to tsapZ](https://github.com/tsapZ/SkylandersCoreOfLight/issues/333)) |
 | Size of text and buttons | "Handheld mode": on or off (10 %) | a setting with four sizes, Normal is 12 % larger |
 | Where games come from | setups / tarballs from tsapZ's repositories | ZIP packages of the Android ports (`<Repo>-<version>-android-arm64.zip`) from PixDel's `<Repo>-Android` releases, or put by hand into `Download/CoreOfLight` or `Download` (the newest one wins; `tools/android/game_package.py` makes them) |
@@ -186,7 +186,7 @@ The Android build: `tools/android/build.ps1` (Android NDK, Android SDK, JDK 17; 
 | Games folder | chosen in the launcher | the install folder's `Games` (it can still be changed in the settings); the disc (rom) goes there, the code into the app's own storage (Android loads it from nowhere else). A disc set up before stays found after another folder is chosen (`files/disc_copies.ini`) |
 | Folder browser, disc search | drives, Home, Downloads | also the microSD card and the device's storage; "Find my discs" searches both |
 | Removing a game | (not in the launcher) | **"Remove game"** in a game's settings, to make room for the next one: its code and Core of Light's own disc copy go, **every Skylander, the settings and play time stay**, and a question decides whether its **saves** stay too (yes unless the player says no), so the next game (or the same one installed again) goes on with the same figures. A disc folder of the player's own is never deleted; refused while a game runs |
-| A game's first settings | the game's own defaults | the best picture: the game's original scene size, 30 FPS and the renderer that ran best on the AYN Thor (New Vulkan for Giants and Swap Force, NativeXRenderer for Spyro's Adventure and Trap Team) (written when a game is installed for the first time); turned down in the settings by the player |
+| A game's first settings | the game's own defaults | the best picture: the game's original scene size, 30 FPS and the renderer that ran best on the AYN Thor (New Vulkan for Giants and Swap Force, NativeX for Spyro's Adventure and Trap Team) (written when a game is installed for the first time); turned down in the settings by the player |
 | Daily backup | (none) | once a day, at the start and before a game starts, a copy of the whole data folder (saves, figures, profiles, achievements, play time, the hub's settings; not the disc pictures, logs or caches) in `Backups/Daily/<date>`, the last 30 days. Shared with the PC code |
 | Updates | GitHub releases of tsapZ's repositories, the launcher updates itself | the same mechanism, pointed at PixDel's Android repositories (`src/updates.cpp`): the games' packages, and the app itself (`CoreOfLight-<version>-android-arm64.apk`, installed through Android's package installer after the player's yes; it must be signed with the same key). No update is installed under a running game |
 | Game settings | asked from the game (`--settings_schema`) | the same, the game's Android build run once in the `:game` process (the current values read from the settings file each time); the package's `settings_schema.json` (from the PC build) is the fallback. The game's own menu keeps its graphics page and "Restart the game" (no `--started_by_launcher`), both edit the file the card shows; the games' menus start at "Very large" |

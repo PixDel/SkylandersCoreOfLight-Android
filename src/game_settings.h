@@ -114,7 +114,45 @@ struct GameSettings {
   std::vector<GameSettingsPage> pages;
   bool headings = false;  // a game's own pages: their rows stand under headings (portal/setting_look.h)
   bool plain_picture = false;  // the game knows --plain_picture (skylanders-portal settings_schema.h)
+  // The settings that only a preset row sets, none of their own showing them (Android's "Renderer" sets two), with
+  // their values now: without them the row couldn't tell its option.
+  std::map<std::string, std::string> rowless;
 };
+
+// The values as the settings file has them now (`file`: ReadIni) in place of the ones the schema was written with, then the
+// options of the preset rows to match. Android keeps the schema (the game can't be asked each time).
+template <typename File>
+void TakeValuesFromFile(GameSettings& settings, const File& file) {
+  const auto in_file = [&](const std::string& cvar, std::string& value) {
+    const auto it = file.find(cvar);
+    if (it == file.end()) return;
+    value = it->second;
+    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') value = value.substr(1, value.size() - 2);
+  };
+  std::map<std::string, std::string> now;
+  for (GameSettingsPage& page : settings.pages) {
+    for (GameSetting& s : page.settings) {
+      if (s.cvar.empty()) continue;
+      in_file(s.cvar, s.value);
+      now[s.cvar] = s.value;
+    }
+  }
+  for (GameSettingsPage& page : settings.pages) {
+    for (GameSetting& s : page.settings) {
+      if (!s.cvar.empty() || s.presets.empty()) continue;
+      // Not in the file: as the option the schema was written with has it.
+      if (const auto was = s.presets.find(s.value); was != s.presets.end()) {
+        for (const auto& a : was->second) {
+          if (now.contains(a.cvar)) continue;
+          std::string value = a.value;
+          in_file(a.cvar, value);
+          now[a.cvar] = settings.rowless[a.cvar] = value;
+        }
+      }
+      s.value = PresetNow(s, [&](const std::string& cvar) { return now.contains(cvar) ? now[cvar] : std::string(); });
+    }
+  }
+}
 
 // Loads a game's settings pages on a background thread (about 2-3 s: the game starts far enough
 // to know them). `state` is 0 while loading, 1 done, -1 failed.

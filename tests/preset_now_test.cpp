@@ -53,6 +53,32 @@ int main() {
   now["present_effect"] = "fsr";
   CHECK(name() == "performance");
   CHECK(PresetNow(GameSetting{}, [](const std::string&) { return std::string(); }).empty());
+
+  // Android's "Renderer" row: two settings without rows of their own, from the settings file.
+  using coreoflight::GameSettings;
+  const auto renderer = [](const char* written_with, std::map<std::string, std::string> file) {
+    GameSetting row;
+    row.value = written_with;
+    const auto both = [](const char* backend, const char* nativex) {
+      return std::vector<GameSetting::Assignment>{{"gpu_backend", backend, "GPU", "string"},
+                                                  {"native_x_renderer", nativex, "NativeXRenderer", "bool"}};
+    };
+    row.presets = {{"standard", both("any", "false")}, {"new_vulkan", both("native", "false")}, {"nativex", both("any", "true")}};
+    GameSetting other;
+    other.cvar = "vsync";
+    other.value = "true";
+    GameSettings settings;
+    settings.pages.push_back({"Graphics", "Grafik", {row, other}});
+    coreoflight::TakeValuesFromFile(settings, file);
+    CHECK(settings.rowless.size() == 2 && !settings.rowless.contains("vsync"));
+    return settings;
+  };
+  CHECK(renderer("standard", {}).pages[0].settings[0].value == "standard");
+  CHECK(renderer("standard", {{"native_x_renderer", "true"}}).pages[0].settings[0].value == "nativex");
+  CHECK(renderer("standard", {{"gpu_backend", "\"native\""}}).pages[0].settings[0].value == "new_vulkan");
+  CHECK(renderer("nativex", {{"gpu_backend", "native"}, {"native_x_renderer", "false"}}).pages[0].settings[0].value == "new_vulkan");
+  CHECK(renderer("nativex", {{"native_x_renderer", "false"}}).pages[0].settings[0].value == "standard");
+  CHECK(renderer("standard", {{"vsync", "false"}}).pages[0].settings[1].value == "false");
   if (g_failures) {
     std::fprintf(stderr, "%d failure(s)\n", g_failures);
     return 1;

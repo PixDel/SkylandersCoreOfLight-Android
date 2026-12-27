@@ -54,6 +54,7 @@ const Profile& ActiveProfile() { return g_profile; }
 fs::path ProfileFiguresDir(const Profile& p) { return p.root / "Figures"; }
 fs::path GameDataFolder(const Profile& p, const fs::path&) { return p.root / "Imaginators"; }
 bool InUpdateFolder(const Profile&, const fs::path&) { return false; }
+std::vector<Profile> LoadProfiles(bool) { return {g_profile}; }
 bool AnySharesProgress(const std::vector<fs::path>& exes) { return g_shares && !exes.empty(); }
 void HubLog(const std::string&) {}
 void HubWarn(const std::string& line) { std::printf("%s\n", line.c_str()); }

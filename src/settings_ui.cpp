@@ -363,6 +363,7 @@ void SettingsScreen::Choose(GameSetting& s, const std::string& next) {
             if (o.cvar == cvar) now = o.value;
           }
         }
+        if (edit_->rowless.contains(cvar)) now = original_[cvar];  // no row of its own (Android's "Renderer")
         return now;
       });
     }
@@ -467,6 +468,7 @@ void SettingsScreen::Draw(float width, float height) {
           if (!s.cvar.empty()) original_.emplace(s.cvar, s.value);
         }
       }
+      for (const auto& [cvar, value] : edit_->rowless) original_.emplace(cvar, value);
       for (const auto& list : {edit_, all_}) {
         for (GameSettingsPage& page : list->pages) {
           for (GameSetting& s : page.settings) KeepValueAsChoice(s);

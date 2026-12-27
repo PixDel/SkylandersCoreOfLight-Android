@@ -3,8 +3,8 @@
 	url = https://github.com/ocornut/imgui.git
 [submodule "thirdparty/skylanders-portal"]
 	path = thirdparty/skylanders-portal
-	url = https://github.com/tsapZ/skylanders-portal.git
-	branch = feature/portal-menu
+	url = https://github.com/PixDel/skylanders-portal-android.git
+	branch = giants-android
 [submodule "thirdparty/zstd"]
 	path = thirdparty/zstd
 	url = https://github.com/facebook/zstd.git

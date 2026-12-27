@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "games.h"
+#include "hub_log.h"
 #include "platform.h"
 #include "profiles.h"
 #include "saves.h"
@@ -28,6 +29,9 @@ namespace coreoflight {
 fs::path SkylandersDir() { return g_documents; }
 fs::path GameDataFolder(const Profile& p, const fs::path&) { return p.root / "Trap Team"; }
 bool InUpdateFolder(const Profile&, const fs::path&) { return false; }
+std::vector<Profile> LoadProfiles(bool) { return {}; }
+void HubLog(const std::string&) {}
+void HubWarn(const std::string& line) { std::printf("%s\n", line.c_str()); }
 }  // namespace coreoflight
 
 static int g_failures = 0;
