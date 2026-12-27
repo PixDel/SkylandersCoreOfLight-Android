@@ -17,6 +17,10 @@
 #include <SDL3/SDL_opengl.h>
 #endif
 #include <fcntl.h>
+#ifdef __linux__
+#include <link.h>
+#include <sys/mman.h>
+#endif
 #include <pthread.h>
 #include <unistd.h>
 #include <csignal>
@@ -35,6 +39,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "imgui.h"
@@ -46,6 +51,9 @@
 #include "imgui_impl_sdl3.h"
 #endif
 #include "disc_report.h"
+#include "frame_pace.h"
+#include "game_files.h"
+#include "games.h"
 #include "gpu_tier.h"
 #include "hints.h"
 #include "hub_log.h"
@@ -55,9 +63,11 @@
 #include "launcher_ui.h"
 #include "pad_state.h"
 #include "platform.h"
+#include "name_font.h"
 #include "portable.h"
 #include "portal/data_folder.h"
 #include "textures.h"
+#include "game_font.h"
 
 #ifdef _WIN32
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -66,11 +76,19 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 namespace {
 
 bool g_own_font = false;  // --own_font: the launcher's own font even where Segoe UI is (to see it)
+bool g_test_window = false;  // --test_window: off screen, never active, no controller
+std::string g_test_clipboard;  // --test_clipboard=: what a paste gives then, the PC's own clipboard is left alone
 std::string g_fonts;      // the fonts LoadFont took, for the start line
 #ifdef _WIN32
 bool g_game_running = false;
 #endif
 coreoflight::LauncherUi* g_ui = nullptr;  // for a file dropped on the window
+
+// The system's own fonts for the characters neither has (name_font.h), as in a Japanese profile name.
+void AddNameFonts(ImFont* regular, ImFont* bold) {
+  coreoflight::AddNameFallback(regular, false, coreoflight::SystemFontFolders(), coreoflight::HubLog);
+  if (bold != regular) coreoflight::AddNameFallback(bold, true, coreoflight::SystemFontFolders(), coreoflight::HubLog);
+}
 
 std::filesystem::path LauncherDir() { return coreoflight::SelfExePath().parent_path(); }
 
@@ -99,6 +117,8 @@ struct LaunchOptions {
   std::string sc_language;
   std::string im_language;
   std::string wiiu_figures;
+  std::filesystem::path wiiu_update_list;
+  std::string check_game_files;
   bool fullscreen_arg = false;
   bool test_crash = false;
 };
@@ -117,6 +137,10 @@ constexpr const char* kUsage =
     "  --documents=<folder>      where the saves and figures go (a copy, to try)\n"
     "  --install_dir=<folder>    where games installed from the launcher go\n"
     "  --offline                 no release check, no download\n"
+    "  --test_window             off screen, never in front, no controller (scripted tests, Windows)\n"
+    "  --test_clipboard=<text>   with --test_window: pastes give this, the PC's clipboard is left alone\n"
+    "  --coop_addon=<exe>        the co-op add-on from another place (test)\n"
+    "  --coop_loopback_net=<n>   two players on one PC (test): the third number of this side's game addresses\n"
     "  --fullscreen              start fullscreen\n"
     "  --no_game_art             no game pictures (scripted screenshots)\n"
     "  --own_font                the launcher's own font, as under Wine\n"
@@ -126,6 +150,8 @@ constexpr const char* kUsage =
     "  --sc_language=<spec>      SuperChargers language import (test)\n"
     "  --im_language=<spec>      Imaginators language import (test)\n"
     "  --wiiu_figures=<spec>     Wii U figures test\n"
+    "  --wiiu_update_list=<dir>  the title update's package list in step with the Wii U figures (test)\n"
+    "  --check_game_files=<spec> Check game files test\n"
     "  --ds3_package_zip=<zip>   a 3DS screen game package from a local ZIP\n"
     "  --test_crash              crash on purpose, to see the crash lines (test)\n"
     "  --                        everything after it is a positional disc path\n";
@@ -163,6 +189,15 @@ ParseResult ParseArgs(const std::vector<std::string>& args, LaunchOptions& opts,
         coreoflight::SetStartBackdropFromGame(true);  // launcher_ui.h (#78: to compare the two)
       } else if (arg == "--own_font") {
         g_own_font = true;  // the fallback font (Noto Sans) as under Wine
+      } else if (arg.starts_with("--coop_addon=")) {
+        // The co-op add-on from another place (coop_ui.h; a dev build, to try the screen).
+        coreoflight::SetCoopAddonPath(coreoflight::PathFromUtf8(arg.substr(13)));
+      } else if (arg.starts_with("--coop_loopback_net=")) {
+        coreoflight::SetCoopLoopbackNet(std::atoi(std::string(arg.substr(20)).c_str()));
+      } else if (arg == "--test_window") {
+        g_test_window = true;
+      } else if (arg.starts_with("--test_clipboard=")) {
+        g_test_clipboard = arg.substr(17);
       } else if (arg == "--offline") {
         // No releases, no check, nothing downloaded or installed from GitHub (scripted tests).
         coreoflight::SetOffline(true);
@@ -185,6 +220,12 @@ ParseResult ParseArgs(const std::vector<std::string>& args, LaunchOptions& opts,
         // A test of the Wii U figures (wiiu_figures.h) without the window: "<sc|im>|<Wii U folder>|<game folder>" or
         // "<sc|im>|restore|<game folder>".
         opts.wiiu_figures = arg.substr(15);
+      } else if (arg.starts_with("--wiiu_update_list=")) {
+        // The title update's package list (language_import.h SyncWiiuUpdateList) for a game folder, without the window.
+        opts.wiiu_update_list = coreoflight::PathFromUtf8(arg.substr(19));
+      } else if (arg.starts_with("--check_game_files=")) {
+        // "Check game files" (game_files.h) without the window: "<game key>|<disc folder>" (a key as in coreoflight.ini).
+        opts.check_game_files = arg.substr(19);
       } else if (arg == "--fullscreen") {
         // Fullscreen for this start, whatever the setting says (Steam's launch options on a
         // handheld or a TV setup such as Bazzite; a colleague's wish, 2026-10-23).
@@ -302,6 +343,28 @@ int RunHeadlessTools(const LaunchOptions& opts) {
     coreoflight::HubLog(tag + summary);
     return summary.empty() ? 1 : 0;
   }
+  if (!opts.check_game_files.empty()) {
+    const std::string& spec = opts.check_game_files;
+    const size_t bar = spec.find('|');
+    const std::string key = spec.substr(0, bar);
+    const coreoflight::Game* game = nullptr;
+    for (const coreoflight::Game& g : coreoflight::AllGames()) {
+      if (key == g.key) game = &g;
+    }
+    if (bar == std::string::npos || !game) {
+      coreoflight::HubLog("check game files test: --check_game_files=\"<game key>|<disc folder>\"");
+      return 1;
+    }
+    const coreoflight::GameFilesCheck check =
+        coreoflight::CheckGameFiles(coreoflight::PathFromUtf8(spec.substr(bar + 1)), game->xex_sha256);
+    std::string names;
+    for (const std::string& m : check.missing) names += " missing:" + m;
+    for (const std::string& c : check.changed) names += " changed:" + c;
+    coreoflight::HubLog("check game files test: " + std::string(check.ok() ? "ok" : "NOT OK") + ", " +
+                        std::to_string(check.files) + " files, list " + (check.had_list ? "there" : "made") +
+                        ", xex " + (check.xex_ok ? "ok" : "not ok") + names);
+    return check.ok() ? 0 : 2;
+  }
   if (!opts.wiiu_figures.empty()) {
     const std::string& spec = opts.wiiu_figures;
     const size_t a = spec.find('|'), b = a == std::string::npos ? a : spec.find('|', a + 1);
@@ -331,6 +394,11 @@ int RunHeadlessTools(const LaunchOptions& opts) {
     const std::string summary = job.TakeSummary();
     coreoflight::HubLog("wiiu figures test: " + summary);
     return summary.empty() ? 1 : 0;
+  }
+  if (!opts.wiiu_update_list.empty()) {
+    const int added = coreoflight::SyncWiiuUpdateList(opts.wiiu_update_list / "rom");
+    coreoflight::HubLog("wiiu update list test: " + std::to_string(added));
+    return added < 0 ? 1 : 0;
   }
   return -1;
 }
@@ -387,6 +455,7 @@ void SetFullscreen(HWND hwnd, bool on) {
 // Alt+F4 the launcher often isn't one of them (a colleague's report: the pad didn't steer it any
 // more). Joining the foreground window's input thread for the call is the usual way through.
 void TakeForeground(HWND hwnd) {
+  if (g_test_window) return;
   const HWND front = GetForegroundWindow();
   if (front == hwnd) return;
   const DWORD front_thread = front ? GetWindowThreadProcessId(front, nullptr) : 0;
@@ -449,7 +518,9 @@ bool HasVisibleWindow(DWORD pid) {
 }
 
 // Whether the game still has its window, shown or not: the games draw into an SDL window (class
-// "SDL_app"). Not just a visible one: a hidden or minimized window is still a game that runs.
+// "SDL_app"). Not just a visible one: a hidden or minimized window is still a game that runs. The co-op
+// add-on's guest window (class "SkylandersCoopViewer") counts too, so a guest add-on that hangs after its
+// window closed brings the launcher back like a hung game (review 2026-12-08).
 bool HasGameWindow(DWORD pid) {
   struct Find {
     std::vector<DWORD> ids;
@@ -459,7 +530,8 @@ bool HasGameWindow(DWORD pid) {
       [](HWND w, LPARAM p) -> BOOL {
         auto* f = reinterpret_cast<Find*>(p);
         wchar_t name[32] = L"";
-        if (OwnedByGame(w, f->ids) && GetClassNameW(w, name, 32) && std::wcscmp(name, L"SDL_app") == 0) {
+        if (OwnedByGame(w, f->ids) && GetClassNameW(w, name, 32) &&
+            (std::wcscmp(name, L"SDL_app") == 0 || std::wcscmp(name, L"SkylandersCoopViewer") == 0)) {
           f->found = true;
           return FALSE;
         }
@@ -467,6 +539,68 @@ bool HasGameWindow(DWORD pid) {
       },
       reinterpret_cast<LPARAM>(&find));
   return find.found;
+}
+
+// F10, the lobby's key, as a system hotkey: the game doesn't get it then, where it opens the SDK's window of raw
+// settings (seen with a real game, 2026-12-17). Only while the hosted game is in front, so no other program misses
+// the key. If another program has it already, LobbyKeyHeld still sees it held, and the game's window opens too.
+constexpr int kLobbyHotkey = 1;
+bool g_lobby_key_pressed = false;  // WM_HOTKEY came (WndProc or WaitForGame)
+
+void ClaimLobbyKey(HWND hwnd, bool claim) {
+  static bool claimed = false, said = false;
+  if (claim == claimed) return;
+  if (!claim) {
+    UnregisterHotKey(hwnd, kLobbyHotkey);
+    claimed = false;
+    g_lobby_key_pressed = false;
+    return;
+  }
+  g_lobby_key_pressed = false;  // a press that came after the last claim had ended
+  claimed = RegisterHotKey(hwnd, kLobbyHotkey, MOD_NOREPEAT, VK_F10) != 0;
+  if (!claimed && !said) {
+    said = true;
+    coreoflight::HubLog("coop: another program has F10, the game gets the key too");
+  }
+}
+
+// Whether the window in front is the game's (its processes are looked up only for a window not seen last time).
+bool GameInFront(HANDLE game) {
+  static HWND last = nullptr;
+  static DWORD last_pid = 0;
+  static bool last_is = false;
+  const HWND front = GetForegroundWindow();
+  const DWORD pid = GetProcessId(game);
+  if (!front) return false;
+  if (front != last || pid != last_pid) {
+    last = front;
+    last_pid = pid;
+    last_is = OwnedByGame(front, GameProcessIds(pid));
+  }
+  return last_is;
+}
+
+// Waits for the running game's end like WaitForSingleObject(game, 250). While a co-op game is hosted it also looks for
+// the lobby's key (F10, Back + LB) every few milliseconds, with the game in front, and opens the lobby over it.
+DWORD WaitForGame(HWND hwnd, HANDLE game, coreoflight::LauncherUi& ui) {
+  if (!ui.CoopHosting()) {
+    ClaimLobbyKey(hwnd, false);
+    return WaitForSingleObject(game, 250);
+  }
+  ClaimLobbyKey(hwnd, GameInFront(game));
+  for (int i = 0; i < 16; ++i) {
+    if (WaitForSingleObject(game, 15) == WAIT_OBJECT_0) return WAIT_OBJECT_0;
+    MSG msg;
+    while (PeekMessageW(&msg, hwnd, WM_HOTKEY, WM_HOTKEY, PM_REMOVE)) g_lobby_key_pressed = true;
+    if (!g_lobby_key_pressed && !coreoflight::LobbyKeyHeld()) continue;
+    g_lobby_key_pressed = false;
+    if (GameInFront(game)) {
+      ClaimLobbyKey(hwnd, false);
+      ui.OpenCoopOverGame();
+      break;
+    }
+  }
+  return WAIT_TIMEOUT;
 }
 
 void CreateTarget() {
@@ -545,6 +679,9 @@ LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         return 0;
       }
       break;
+    case WM_HOTKEY:
+      g_lobby_key_pressed = true;  // WaitForGame looks at it
+      return 0;
     case WM_KEYDOWN:
       if (wparam == VK_F11 && g_ui && !(HIWORD(lparam) & KF_REPEAT)) g_ui->ToggleFullscreen();
       break;
@@ -578,6 +715,7 @@ ImFont* LoadFont(ImGuiIO& io, const wchar_t* windows_file, const wchar_t* own_fi
     const std::u8string u8 = path.u8string();
     if (ImFont* font = io.Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(u8.c_str()), 32.0f)) {
       g_fonts += (g_fonts.empty() ? "" : " ") + std::string(reinterpret_cast<const char*>(path.filename().u8string().c_str()));
+      coreoflight::RememberFontFile(font, path);
       return font;
     }
   }
@@ -697,8 +835,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   }
   if (const int code = RunHeadlessTools(opts); code >= 0) return code;
   const float dpi = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
-  HWND hwnd = CreateWindowW(wc.lpszClassName, L"Skylanders: Core of Light", WS_OVERLAPPEDWINDOW, 100, 100,
-                            int(1280 * dpi), int(720 * dpi), nullptr, nullptr, instance, nullptr);
+  HWND hwnd = CreateWindowExW(g_test_window ? WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW : 0, wc.lpszClassName,
+                              L"Skylanders: Core of Light", WS_OVERLAPPEDWINDOW, g_test_window ? 20000 : 100, 100,
+                              int(1280 * dpi), int(720 * dpi), nullptr, nullptr, instance, nullptr);
   // In fullscreen from the first frame (the setting, or --fullscreen), not a window that jumps.
   const bool start_fullscreen = opts.fullscreen_arg || coreoflight::LoadHubSettings().fullscreen;
   if (start_fullscreen) SetFullscreen(hwnd, true);
@@ -707,7 +846,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     UnregisterClassW(wc.lpszClassName, instance);
     return 1;
   }
-  ShowWindow(hwnd, SW_SHOWDEFAULT);
+  ShowWindow(hwnd, g_test_window ? SW_SHOWNOACTIVATE : SW_SHOWDEFAULT);
   UpdateWindow(hwnd);
 
   IMGUI_CHECKVERSION();
@@ -716,11 +855,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   io.IniFilename = nullptr;  // nothing to remember between runs
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NavEnableKeyboard;
   ImGui_ImplWin32_Init(hwnd);
+  if (g_test_window && !g_test_clipboard.empty()) {
+    ImGuiPlatformIO& clipboard = ImGui::GetPlatformIO();
+    clipboard.Platform_GetClipboardTextFn = [](ImGuiContext*) { return g_test_clipboard.c_str(); };
+    clipboard.Platform_SetClipboardTextFn = [](ImGuiContext*, const char*) {};
+  }
   ImGui_ImplDX11_Init(g_device, g_context);
   ImFont* regular = LoadFont(io, L"segoeui.ttf", L"NotoSans-Regular.ttf");
   ImFont* bold = LoadFont(io, L"segoeuib.ttf", L"NotoSans-Bold.ttf");
   if (!regular) regular = io.Fonts->AddFontDefault();
   if (!bold) bold = regular;
+  AddNameFonts(regular, bold);
 
   coreoflight::SetTextureDevice(g_device);
   {
@@ -748,10 +893,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   bool running = true;
   HANDLE game = nullptr;
   bool game_shown = false;  // the game's window is up and the launcher hidden
+  bool coop_front = false;  // shown over the running game after a co-op drop (LauncherUi::CoopWantsFront, #65)
   bool window_seen = false;  // the game's SDL window was there once (only then can it be gone)
   ULONGLONG took_back_until = 0;  // after a game: until then a pad press brings the launcher to the front
   bool input_logged = true;       // the first press after a game went into the log
   double last_mouse_use = 0.0;    // ImGui's clock
+  coreoflight::FramePace pace;
   while (running) {
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -779,14 +926,41 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         ShowWindow(hwnd, SW_HIDE);
       }
     }
-    if (game && game_shown) {
+    // A co-op friend dropped while the hosted game runs (#65): the launcher comes up over the game with "Invite
+    // friend again" and hides again once the friend is back in or B says back to the game. Meanwhile it draws as
+    // usual; the game's end is still watched (without the 250 ms wait).
+    if (game && game_shown && ui.CoopWantsFront() != coop_front) {
+      coop_front = !coop_front;
+      if (coop_front) {
+        ShowWindow(hwnd, SW_SHOW);
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        TakeForeground(hwnd);
+        // The buttons that were down in the game (the lobby's own, an attack) are no press here: until they are up,
+        // at most a second.
+        for (int i = 0; i < 40 && (coreoflight::InputHeld() || coreoflight::LobbyKeyHeld()); ++i) Sleep(25);
+        ImGui::GetIO().ClearEventsQueue();
+        ImGui::GetIO().ClearInputKeys();
+      } else {
+        ShowWindow(hwnd, SW_MINIMIZE);
+        ShowWindow(hwnd, SW_HIDE);
+      }
+      coreoflight::HubLog(coop_front ? "launcher: shown over the running game (co-op)"
+                                     : "launcher: hidden again, the game goes on");
+    }
+    const bool over_game = game && game_shown && coop_front && WaitForSingleObject(game, 0) == WAIT_TIMEOUT;
+    if (over_game) {
+      ClaimLobbyKey(hwnd, false);  // a drop opened the lobby, not the key: the game isn't in front any more
+      ui.GameRunning();
+    }
+    if (game && game_shown && !over_game) {
       // A game is running: the launcher waits hidden and comes back when it ends, or when the game's
       // window has been gone for 5 s while its process stays (under Wine a game can hang on its
       // way out: the launcher waited for it, took no input, and had to be started again). Gone means
       // no SDL window at all, shown or not, after one was there: a colleague's Bazzite got the
       // launcher back while the game still ran (2026-10-24), when only a visible window counted.
       DWORD code = 0;
-      if (WaitForSingleObject(game, 250) == WAIT_TIMEOUT) {
+      bool still_running = false;
+      if (WaitForGame(hwnd, game, ui) == WAIT_TIMEOUT) {
         static ULONGLONG gone_since = 0;
         if (HasGameWindow(GetProcessId(game))) {
           if (!window_seen) coreoflight::HubLog("game: game window found");
@@ -805,6 +979,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
           continue;
         }
         gone_since = 0;
+        still_running = true;
         coreoflight::HubLog("game: its window is gone, its process still runs after 5 s: back to the launcher");
       } else {
         GetExitCodeProcess(game, &code);
@@ -812,13 +987,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         std::snprintf(line, sizeof(line), "game: ended, exit code 0x%08lX", code);
         coreoflight::HubLog(line);
       }
+      ClaimLobbyKey(hwnd, false);
       CloseHandle(game);
       game = nullptr;
       game_shown = false;
+      coop_front = false;
       g_game_running = false;
       g_focus_log_until = GetTickCount64() + 30000;
       ui.GameEnded();
-      ui.GameExitCode(code);
+      ui.GameExitCode(code, still_running);
       ui.Refresh();
       ShowWindow(hwnd, SW_SHOW);
       if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
@@ -862,10 +1039,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
-    coreoflight::UpdatePads(io);
+    if (!g_test_window) coreoflight::UpdatePads(io);
     coreoflight::KeepClickedButton(io);  // a hint clicked last frame: its button counts without a pad
     SetFullscreen(hwnd, ui.fullscreen());
     ImGui::NewFrame();
+    coreoflight::UseSmallVersions(ImGui::GetBackgroundDrawList());
     coreoflight::UpdateHintInput();
     if (!ui.Draw(io.DisplaySize.x, io.DisplaySize.y)) running = false;
     // The cursor goes away while the mouse isn't used, as in the games (#53).
@@ -881,7 +1059,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g_context->OMSetRenderTargets(1, &g_target, nullptr);
     g_context->ClearRenderTargetView(g_target, clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    coreoflight::DropUnusedTextures();
     g_swap_chain->Present(1, 0);
+    pace.Wait(GetForegroundWindow() == hwnd, coreoflight::InputThisFrame());
     if (void* started = ui.TakeStartedProcess()) {
       game = static_cast<HANDLE>(started);  // hidden once its window is up (above)
       game_shown = false;
@@ -977,6 +1157,46 @@ void InstallCrashHandler() {
   for (const int sig : {SIGSEGV, SIGABRT, SIGFPE, SIGILL, SIGBUS}) sigaction(sig, &sa, nullptr);
 }
 
+// Told to end from outside (a logout, a kill). In place of SDL's own handler, whose quit event looks like the player
+// closing the window.
+volatile std::sig_atomic_t g_end_signal = 0;
+void EndSignalHandler(int sig) { g_end_signal = sig; }
+
+#ifdef __linux__
+// An AppImage runs from a mount that a second process serves. When both are told to end together, the mount can be gone
+// first, and code that never ran before, such as SDL_Quit, can't be read any more: SIGBUS while closing. So the
+// launcher's own files (about 10 MB) are read in whole at the start. The lock keeps them there while a game needs the
+// memory: code first, as the usual limit of 8 MB doesn't hold everything.
+void KeepOwnFilesInMemory() {
+  if (!std::getenv("APPIMAGE")) return;
+  struct Pass {
+    std::string own_dir;
+    bool code;
+  };
+  for (const bool code : {true, false}) {
+    Pass pass{coreoflight::PathUtf8(LauncherDir()) + "/", code};
+    dl_iterate_phdr(
+        [](dl_phdr_info* info, size_t, void* data) -> int {
+          const Pass& pass = *static_cast<const Pass*>(data);
+          const std::string_view name = info->dlpi_name ? info->dlpi_name : "";
+          if (!name.empty() && !name.starts_with(pass.own_dir)) return 0;  // empty: the launcher itself
+          const uintptr_t page = uintptr_t(::sysconf(_SC_PAGESIZE));
+          for (int i = 0; i < info->dlpi_phnum; ++i) {
+            const auto& part = info->dlpi_phdr[i];
+            if (part.p_type != PT_LOAD || !(part.p_flags & PF_R) || !part.p_filesz) continue;
+            if (((part.p_flags & PF_X) != 0) != pass.code) continue;
+            const uintptr_t begin = (info->dlpi_addr + part.p_vaddr) & ~(page - 1);
+            const uintptr_t end = info->dlpi_addr + part.p_vaddr + part.p_filesz;
+            for (uintptr_t at = begin; at < end; at += page) (void)*reinterpret_cast<const volatile char*>(at);
+            if (!(part.p_flags & PF_W)) ::mlock(reinterpret_cast<const void*>(begin), end - begin);
+          }
+          return 0;
+        },
+        &pass);
+  }
+}
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -1010,6 +1230,7 @@ ImFont* LoadLinuxFont(ImGuiIO& io, const char* own_file, bool bold) {
     const std::string utf8 = coreoflight::PathUtf8(path);
     if (ImFont* font = io.Fonts->AddFontFromFileTTF(utf8.c_str(), 32.0f)) {
       g_fonts += (g_fonts.empty() ? "" : " ") + coreoflight::PathUtf8(path.filename());
+      coreoflight::RememberFontFile(font, path);
       return font;
     }
   }
@@ -1038,6 +1259,9 @@ int main(int argc, char* argv[]) {
 
   InstallCrashHandler();
   if (opts.test_crash) TriggerTestCrash();
+#ifdef __linux__
+  KeepOwnFilesInMemory();
+#endif
 
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
 #ifdef __ANDROID__
@@ -1045,6 +1269,8 @@ int main(int argc, char* argv[]) {
   // the event loop below makes it Escape, one step back.
   SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 #endif
+  // The name page has its own keys for a pad: no second keyboard from Steam or Windows over them.
+  SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
     coreoflight::HubError(std::string("launcher: SDL_Init failed: ") + SDL_GetError());
     return 1;
@@ -1127,6 +1353,7 @@ int main(int argc, char* argv[]) {
   ImFont* bold = LoadLinuxFont(io, "NotoSans-Bold.ttf", true);
   if (!regular) regular = io.Fonts->AddFontDefault();
   if (!bold) bold = regular;
+  AddNameFonts(regular, bold);
 
   coreoflight::SetTextureDevice(gl_context);
   {
@@ -1159,6 +1386,8 @@ int main(int argc, char* argv[]) {
   bool game_shown = false;
   uint64_t game_wait_since = 0;
   double last_mouse_use = 0.0;
+  coreoflight::FramePace pace;
+  for (const int sig : {SIGTERM, SIGINT}) std::signal(sig, EndSignalHandler);
 #ifdef __ANDROID__
   // Android ended the launcher's process while a game ran, and the player opened the launcher again: it waits for
   // that game (no second game, no update under it); CoreOfLightActivity.onResume shows the game instead of it.
@@ -1169,7 +1398,7 @@ int main(int argc, char* argv[]) {
   }
 #endif
 
-  while (running) {
+  while (running && !g_end_signal) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
 #ifdef __ANDROID__
@@ -1287,7 +1516,9 @@ int main(int argc, char* argv[]) {
     glClearColor(0.01f, 0.03f, 0.09f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    coreoflight::DropUnusedTextures();
     SDL_GL_SwapWindow(window);
+    pace.Wait((SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0, coreoflight::InputThisFrame());
 
     if (void* started = ui->TakeStartedProcess()) {
       game = started;
@@ -1297,6 +1528,9 @@ int main(int argc, char* argv[]) {
     }
   }
 
+  // A crash after this line happened while closing; a log that ends without it: killed, or crashed at work.
+  coreoflight::HubLog(g_end_signal ? "launcher: closing, told to by signal " + std::to_string(int(g_end_signal))
+                                   : std::string("launcher: closing"));
   g_ui = nullptr;
   ui.reset();
   if (game) coreoflight::CloseProcessHandle(game);

@@ -13,21 +13,28 @@
 #include <string>
 #include <vector>
 
+#include "launcher_style.h"
 #include "disc_import.h"
 #include "disc_search.h"
 #include "games.h"
-
-struct ImFont;
+#include "name_entry.h"
 
 namespace coreoflight {
 
 class SetupScreen {
  public:
   void Init(ImFont* regular, ImFont* bold, bool german);
-  void Open();
+  // `ask_name`: a new installation (profile_rules.h AsksForName), a page asks for the profile's name after the welcome.
+  // `name_required`: skipping the setup leads through that page too; false for a scripted start (--offline), where B on
+  // the welcome page leaves as ever.
+  void Open(bool ask_name = false, bool name_required = false);
+  // Only the page for the name: a new installation of the launcher with games there already.
+  void OpenForName();
   // Straight to the disc page for one game that isn't installed (its card tapped): its disc chosen first, then it
   // is installed and the disc set up in one go. B goes back to the games.
   void OpenForGame(size_t game);
+  // The profile has a name after all (Android: the install folder chosen holds the data of an earlier installation).
+  void HasName();
   bool is_open() const { return open_; }
 
   // What the launcher knows now: its games, their setups, whether a setup runs, its disc import.
@@ -57,6 +64,8 @@ class SetupScreen {
   Job TakeJob();
   // The language chosen on the first page ("german" / "english"), once; empty when unchanged.
   std::string TakeLanguage();
+  // The name given to the main profile, once; empty while there is none.
+  std::string TakeName();
   // A disc chosen by hand (an ISO or an unpacked folder): known by its default.xex like the
   // search's, it takes its game's row.
   void AddDisc(const std::filesystem::path& disc);
@@ -69,7 +78,7 @@ class SetupScreen {
   bool TakeFinished();
 
  private:
-  enum class Page { kWelcome, kDiscs, kWork, kDone };
+  enum class Page { kWelcome, kName, kDiscs, kWork, kDone };
   enum class State { kNoDisc, kFound, kReady, kWaiting, kInstalling, kImporting, kDone, kFailed };
   struct Row {
     std::filesystem::path disc;
@@ -81,8 +90,9 @@ class SetupScreen {
   };
   void TakeSearchResults();
   void Advance(const Launcher& launcher);
-  uint64_t NeededBytes() const;
   void DrawWelcome(float width, float height);
+  void AskName(bool leave_after);
+  void DrawName(float width, float height);
   void DrawDiscs(float width, float height, const Launcher& launcher);
   void DrawWork(float width, float height, const Launcher& launcher);
   // Where the games go: %LOCALAPPDATA%\Programs, or "Skylanders Recompiled" on another fixed drive,
@@ -92,6 +102,7 @@ class SetupScreen {
 
   ImFont* regular_ = nullptr;
   ImFont* bold_ = nullptr;
+  HintBar hint_bar_;  // the hints at the bottom
   bool german_ = false;
   bool open_ = false;
   Page page_ = Page::kWelcome;
@@ -108,6 +119,12 @@ class SetupScreen {
   bool stopping_ = false;
   Job job_;
   std::string language_;
+  bool ask_name_ = false, name_required_ = false;
+  bool only_name_ = false;         // OpenForName: no welcome page before it
+  bool leave_after_name_ = false;  // B on the welcome page: the name, then the setup is over
+  NameEntry name_entry_;
+  std::string name_;          // for TakeName
+  double name_missing_ = -1;  // when an empty name was turned down
   std::string message_;  // about the disc chosen by hand
   int pick_for_ = -1;    // the game whose disc the file browser is choosing
   bool nearby_ = false;  // search_ is the look next to a chosen disc, not the whole PC

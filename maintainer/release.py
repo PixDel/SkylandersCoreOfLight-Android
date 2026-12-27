@@ -5,7 +5,7 @@
     python maintainer/release.py version 0.3.0-beta.1 [--repos ...] [--status "<line>"] [--push]
     python maintainer/release.py build [--recipe build-release|package-installer] [--test] [--pgo] [--repos ...]
     python maintainer/release.py check [--history] [--repos ...]
-    python maintainer/release.py publish --notes <folder> [--platforms windows linux|all] [--repos ...] [--dry-run]
+    python maintainer/release.py publish --notes <folder> [--platforms windows linux|all] [--add] [--repos ...] [--dry-run]
 
 --repos takes repository names (SSARecomp ... SkylandersCoreOfLight) or "games" / "all"; the default
 is all seven (bump: the repositories that have the submodule). Commit messages come from a file
@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import skylanders as sk  # noqa: E402
@@ -63,6 +64,68 @@ def run(cmd, cwd=None, log=None, path_first=None):
         with open(log, "w", encoding="utf-8", errors="replace") as f:
             return subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, env=env).returncode
     return subprocess.run(cmd, cwd=cwd, env=env).returncode
+
+
+STALE_PCH = "has been modified since the precompiled header"
+# A game that runs from the build folder keeps its exe and DLLs open: the copy of a DLL or the link fails.
+LOCKED = ("Permission denied", "LNK1104", "being used by another process")
+
+
+def running_from(build_dir):
+    """The names of the programs that run from build_dir (Windows only; empty elsewhere)."""
+    if os.name != "nt":
+        return []
+    script = "Get-Process | Where-Object { $_.Path } | ForEach-Object { $_.Path }"
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, errors="replace")
+    root = str(pathlib.Path(build_dir).resolve()).lower() + os.sep
+    # Resolved: a test may start the game over a junction to this folder.
+    paths = [pathlib.Path(p.strip()) for p in r.stdout.splitlines() if "recompiled" in p.lower()]
+    return sorted({p.name for p in paths if str(p.resolve()).lower().startswith(root)})
+
+
+def wait_until_free(build_dir, minutes=20):
+    """Waits until no program runs from build_dir; False when one still does after `minutes`."""
+    until = time.time() + minutes * 60
+    while names := running_from(build_dir):
+        if time.time() > until:
+            return False
+        print(f"  waiting for {', '.join(names)}, which runs from {build_dir}", flush=True)
+        time.sleep(30)
+    return True
+
+
+def run_build(cmd, cwd, log, path_first, build_dir):
+    """run() for a build step, once more after a new generated source list (below) or a stale precompiled header.
+    Codegen runs inside the build and rewrites the generated <game>_pch.h when the SDK's template changed, but the
+    header isn't one of the codegen step's declared outputs, so ninja had already judged the old .pch current and every
+    recompiled file failed (next41, 2026-12-06: all six games and the sibling at once). The header is new by then:
+    without the .pch the second run makes it anew."""
+    started = datetime.datetime.now().timestamp()
+    wait_until_free(build_dir)
+    code = run(cmd, cwd=cwd, log=log, path_first=path_first)
+    if code == 0 or not log:
+        return code
+    text = log.read_text(encoding="utf-8", errors="replace")
+    # A test game started from this folder while it was built (next69, 2026-12-22): once more when it is gone.
+    if any(sign in text for sign in LOCKED) and wait_until_free(build_dir):
+        print(f"  a file in {build_dir} was in use: building again", flush=True)
+        return run(cmd, cwd=cwd, log=log, path_first=path_first)
+    # A checkout with no generated code yet (a worktree made anew: SuperChargers' sibling after the 2026-12-07 clean-up,
+    # next44) generates it inside its first build, after configure took the old, empty source list: the link then
+    # misses PPCImageConfig and the functions. The new generated/<target>/sources.cmake is a configure input, so the
+    # second run configures again with every file.
+    lists = list(pathlib.Path(cwd).glob("generated/*/sources.cmake"))
+    if "undefined symbol" in text and any(p.stat().st_mtime >= started for p in lists):
+        print(f"  codegen wrote a new source list during the build in {cwd}: building again with it")
+        return run(cmd, cwd=cwd, log=log, path_first=path_first)
+    if STALE_PCH not in text:
+        return code
+    stale = [p for pattern in ("CMakeFiles/*/cmake_pch*.pch", "CMakeFiles/*/cmake_pch*.gch")
+             for p in pathlib.Path(build_dir).glob(pattern)]
+    for p in stale:
+        p.unlink()
+    print(f"  stale precompiled header after codegen: {len(stale)} removed in {build_dir}, building again")
+    return run(cmd, cwd=cwd, log=log, path_first=path_first)
 
 
 def gh(*args):
@@ -157,6 +220,14 @@ def cmd_bump(a):
             slug, branch = sk.SUBMODULES[p]
             sub = d / p
             sk.git(sub, "fetch", "-q", f"https://github.com/{slug}.git", branch)
+            # A bundle's lib/SDK commit reaches its fork branch only at tomain: until then the other games' clones
+            # don't have it (next55, 2026-12-12: "git checkout --detach 7c6ccc75: does not take a path argument").
+            # It comes from the shared checkout's clone then (Spyro's Adventure's thirdparty/, RULES.md), by full hash.
+            shared = sk.repo_dir(sk.GAMES[0].repo) / p
+            if (sk.git(sub, "cat-file", "-t", f"{wanted[p]}^{{commit}}", check=False) != "commit"
+                    and shared.resolve() != sub.resolve()):
+                full = sk.git(shared, "rev-parse", "--verify", f"{wanted[p]}^{{commit}}")
+                sk.git(sub, "fetch", "-q", str(shared), full)
             sk.git(sub, "checkout", "-q", "--detach", wanted[p])
             sk.git(repo, "add", p)
         changed = sk.git(repo, "diff", "--cached", "--name-only")
@@ -176,6 +247,17 @@ def cmd_bump(a):
 
 # --- version ------------------------------------------------------------------------------------
 
+def stale_whats_new(repo, own_tag):
+    """The newest version tag (other than own_tag) since which src/whats_new.h hasn't changed, or None. The launcher's
+    "What's new" is rewritten for each release; 0.6.0-beta.1 first shipped with the last release's lines (2026-11-29)."""
+    if not (sk.repo_dir(repo) / "src" / "whats_new.h").exists():
+        return None
+    tags = [t for t in sk.git(repo, "tag", "--list", "v*", "--sort=-v:refname").split() if t != own_tag]
+    if tags and not sk.git(repo, "diff", "--name-only", tags[0], "HEAD", "--", "src/whats_new.h").strip():
+        return tags[0]
+    return None
+
+
 def cmd_version(a):
     if not sk.VERSION_RE.match(a.version):
         raise SystemExit(f"{a.version}: want x.y.z or x.y.z-beta.N with a one-digit N")
@@ -183,6 +265,11 @@ def cmd_version(a):
     for repo in pick_repos(a.repos):
         if not is_clean(repo):
             raise SystemExit(f"{repo}: not clean, nothing done there")
+        # Before the version, not only in check: check comes after a build, and twice a release was built with the
+        # old What's new first (0.6.0-beta.1 on 2026-11-29, 0.7.0-beta.2 on 2026-12-13).
+        stale = stale_whats_new(repo, f"v{a.version}")
+        if stale:
+            raise SystemExit(f"{repo}: src/whats_new.h is unchanged since {stale}: rewrite it for this release first")
         path, pattern = sk.version_file(repo)
         old = sk.read_version(repo)
         if old == a.version:
@@ -330,6 +417,14 @@ def sync_sibling(main, sib):
     (fetched from the main checkout's own clones of them: nothing is downloaded)."""
     head = sk.git(main, "rev-parse", "HEAD")
     sk.git(sib, "fetch", "-q", str(main), "HEAD")
+    # The sibling build writes generated files anew (generated/rexglue.cmake with LF endings): `git status` calls them
+    # modified while `git diff` shows nothing, and the checkout below refused to overwrite them (next42, 2026-12-07).
+    # A file whose diff is empty without line endings is put back; any other change still stops the checkout.
+    # (sk.git strips the output, so the first line may have lost the status's leading blank)
+    for line in sk.git(sib, "status", "--porcelain", "--untracked-files=no").splitlines():
+        f = line.split(None, 1)[-1] if line.strip() else ""
+        if f and not sk.git(sib, "diff", "--ignore-cr-at-eol", "HEAD", "--", f):
+            sk.git(sib, "checkout", "HEAD", "--", f)
     sk.git(sib, "checkout", "-q", "--detach", head)
     for path in sk.SUBMODULES:
         want = sk.git(sib, "rev-parse", f"HEAD:{path}")
@@ -356,13 +451,25 @@ def build_siblings(repo, d, value, logs, preset):
         sib = (sk.WORK / "siblings" / name).resolve()
         if not (sib / "rom" / "default.xex").exists():
             raise SystemExit(f"{repo}: {name} needs its checkout at {sib}, with a disc of that build in rom\\")
+        address_map = sk.SIBLING_ADDRESS_MAPS.get(name)
+        if address_map:
+            # The last build's moved addresses out first: the sync's checkout refuses changed files.
+            sk.git(sib, "checkout", "-q", "HEAD", "--", "config", "src")
         sync_sibling(d, sib)
+        if address_map:
+            tool = pathlib.Path(__file__).resolve().parent / "tools" / "title_update_addresses.py"
+            r = subprocess.run([sys.executable, "-I", str(tool), "apply", str(sib), str(sib / address_map)],
+                               capture_output=True, text=True)
+            print("\n".join(f"{repo}: {name}: {line}" for line in (r.stdout + r.stderr).splitlines()))
+            if r.returncode:
+                raise SystemExit(f"{repo}: {name}: addresses the map lacks ({address_map}): add them first "
+                                 "(maintainer/tools/title_update_addresses.py says how)")
         print(f"{repo}: {name} from {sib} at {sk.git(sib, 'rev-parse', '--short', 'HEAD')}")
         for step, command in (("configure", in_vs(f"cmake --preset {preset} -DSKYLANDERS_PGO_PROFILE={value}")),
                               ("build", in_vs(f"cmake --build --preset {preset}"))):
             log = logs / f"{repo}_{name}_{step}.log"
             started = datetime.datetime.now()
-            code = run(command, cwd=sib, log=log, path_first=sib / "out" / "build" / preset)
+            code = run_build(command, sib, log, sib / "out" / "build" / preset, sib / "out" / "build" / preset)
             took = (datetime.datetime.now() - started).total_seconds()
             print(f"{repo}: {name} {step} {'ok' if code == 0 else 'FAILED'} in {took:.0f} s ({log})")
             if code:
@@ -438,7 +545,7 @@ def cmd_build(a):
             log = logs / f"{repo}_{name}.log"
             started = datetime.datetime.now()
             # A codegen run starts the SDK's rexglue, which needs its shared/runtime libraries in PATH.
-            code = run(command, cwd=d, log=log, path_first=None if linux else build_dir)
+            code = run_build(command, d, log, None if linux else build_dir, build_dir)
             took = (datetime.datetime.now() - started).total_seconds()
             print(f"{repo}: {name} {'ok' if code == 0 else 'FAILED'} in {took:.0f} s ({log})")
             if code:
@@ -469,6 +576,23 @@ def user_name_patterns(user):
     if user.casefold() in GENERIC_ACCOUNT_NAMES:
         return [rf"Users[\\/]{name}([\\/]|$)", rf"/home/{name}(/|$)"]
     return [rf"\b{name}\b"]
+
+
+def undeclared_siblings(repo, cmake_text):
+    """The other builds a game's CMakeLists.txt names (SIBLINGS "<exe>@<pin>", UPDATES "<exe>@<sha>@<sha>") that
+    sk.SIBLINGS doesn't list, or that lack their address map in sk.SIBLING_ADDRESS_MAPS (a title update's build), as
+    problem strings. Without the entry `release.py build` never makes that exe, and the installer's
+    skipifsourcedoesntexist ships the setup without it (2026-12-15: the reviews of TT's and SC's title update branches
+    found both missing). The game's own exe ends in "recompiled" and is left out."""
+    problems = []
+    for name in sorted(set(re.findall(r'"(\w+recompiled_\w+)@', cmake_text))):
+        if name not in sk.SIBLINGS.get(repo, []):
+            problems.append(f"CMakeLists.txt names the build {name}, but maintainer/skylanders.py SIBLINGS doesn't: "
+                            "release.py would not build it and the setup would ship without it")
+        elif name.endswith("_update") and name not in sk.SIBLING_ADDRESS_MAPS:
+            problems.append(f"{name} is a title update's build without its map in "
+                            "maintainer/skylanders.py SIBLING_ADDRESS_MAPS")
+    return problems
 
 
 def check_repo(repo, history=False):
@@ -523,11 +647,14 @@ def check_repo(repo, history=False):
         problems.append(f"commits with a non-noreply e-mail: {sorted(private)}")
     # The launcher's "What's new" (src/whats_new.h) is rewritten for each release; 0.6.0-beta.1 first shipped with the
     # last release's lines (2026-11-29). Unchanged since the newest version tag: the old text would show as new.
-    whats_new = d / "src" / "whats_new.h"
-    if whats_new.exists():
-        tags = sk.git(repo, "tag", "--list", "v*", "--sort=-v:refname").split()
-        if tags and not sk.git(repo, "diff", "--name-only", tags[0], "HEAD", "--", "src/whats_new.h").strip():
-            problems.append(f"src/whats_new.h is unchanged since {tags[0]}: rewrite it for this release")
+    # The tag of the checkout's own version doesn't count: `publish --add` (the Linux files after the Windows ones)
+    # checks a release whose tag is already there (0.6.0-beta.6's Linux upload was refused, 2026-12-06).
+    stale = stale_whats_new(repo, f"v{sk.read_version(repo)}")
+    if stale:
+        problems.append(f"src/whats_new.h is unchanged since {stale}: rewrite it for this release")
+    cmake = d / "CMakeLists.txt"
+    if cmake.exists():
+        problems += undeclared_siblings(repo, cmake.read_text(encoding="utf-8", errors="replace"))
     scan_roots = [d / "installer" / "staging"]
     scan_roots += [p for p in (d / "dist").glob("*-linux-*-release") if p.is_dir()]
     # The other builds' exes (sk.SIBLINGS) in every package: the game names them in its disc check.
@@ -707,24 +834,103 @@ def footer(repo, version, assets):
     return "\n\n".join(blocks)
 
 
+def note_bullets(text):
+    """Each '- ' bullet as (its first words, the set of its words of three letters or more, lower case)."""
+    bullets = []
+    for line in text.splitlines():
+        if re.match(r"\s*-\s+\S", line):
+            words = re.findall(r"[a-z0-9']{3,}", line.lower())
+            bullets.append((" ".join(words[:4]), set(words)))
+    return bullets
+
+
+def same_news(a, b):
+    """Two bullets telling the same thing: most of their words shared (an old and a new wording of one change).
+    Bullets that only share a heading ("Extras page:", "Linux:") share few words: the 139 notes files up to next45
+    reach at most 0.26 between different bullets; the stale copy that prompted this was at 0.38."""
+    if len(a) < 8 or len(b) < 8:
+        return False
+    return len(a & b) / len(a | b) >= 0.33
+
+
 def notes_for(repo, version, folder, assets):
+    # Two near misses on 2026-12-08: a '-draft' folder next to the final one (the final lacked a line), and an old
+    # common.md left in a folder whose <repo>.md had the same bullet newer (it would have gone out twice).
+    if folder.name.endswith("-draft"):
+        raise SystemExit(f"{repo}: {folder} is a draft folder; publish from the final one")
     head = (f"Core of Light, the launcher for the six recompiled Skylanders games. {version}"
             if repo == sk.HUB else f"{sk.game(repo).title}, {version}")
     head += " (test version)." if "-beta" in version else "."
     parts = [head]
+    seen = []  # (file, first words, words) of the bullets so far
     for name in (f"{repo}.md", "common.md"):
         p = folder / name
         if p.exists():
-            parts.append(p.read_text(encoding="utf-8").strip())
+            text = p.read_text(encoding="utf-8").strip()
+            # 2026-12-23: a copy of a finished release text went out with the head and the install part twice.
+            if head.split(". ")[0] in text or "**Install:**" in text or "Not affiliated with Activision" in text:
+                raise SystemExit(f"{repo}: {p} is a finished release text; it needs only the points, the head and the "
+                                 "install part are added here")
+            for start, words in note_bullets(text):
+                for other_name, other_start, other_words in seen:
+                    if other_name != name and same_news(words, other_words):
+                        raise SystemExit(f"{repo}: '{start} ...' in {name} tells the same as '{other_start} ...' in "
+                                         f"{other_name} ({folder}): an old copy left in the folder?")
+                seen.append((name, start, words))
+            parts.append(text)
     if len(parts) == 1:
         raise SystemExit(f"{repo}: neither {repo}.md nor common.md in {folder}")
     parts.append(footer(repo, version, assets).strip())
     return "\n\n".join(parts) + "\n"
 
 
+def released_asset_names(repo, version):
+    """(True, names) when v<version> is released (its asset file names), else (False, set())."""
+    code, out = gh("release", "view", f"v{version}", "-R", f"{GH}/{repo}", "--json", "assets",
+                   "--jq", ".assets[].name")
+    return (code == 0, set(out.splitlines()) if code == 0 else set())
+
+
+def assets_with_released(names, assets):
+    """The Assets a release holds once `assets` are added to the files already on it (`names`), for its notes:
+    the platforms and Linux architectures read from the file names."""
+    image_arch = {v: k for k, v in sk.APPIMAGE_ARCH.items()}
+    platforms, arches = set(assets.platforms), set(assets.arches)
+    for n in names:
+        if n.endswith(".exe") or n.endswith(".zip"):
+            platforms.add("windows")
+        for arch in LINUX_ARCH_ORDER:
+            if n.endswith(f"-linux-{arch}.tar.gz"):
+                platforms.add("linux")
+                arches.add(arch)
+        if n.endswith(".AppImage"):
+            arch = image_arch.get(n[:-len(".AppImage")].rsplit("-", 1)[-1])
+            if arch:
+                platforms.add("linux")
+                arches.add(arch)
+    new_names = {p.name for p in assets.files}
+    files = [pathlib.Path(n) for n in sorted(names) if n not in new_names] + list(assets.files)
+    return sk.Assets(files, platforms, arches)
+
+
+RELEASE_GAP_HOURS = 20  # RULES.md: one release a day per game (the owner, 2026-12-22); 20 h so the next day may start earlier
+
+
+def last_release_age_hours(repo):
+    """Hours since the repo's newest GitHub release was published, or None without one (or when gh fails)."""
+    code, out = gh("release", "list", "-R", f"{GH}/{repo}", "--limit", "1", "--json", "publishedAt",
+                   "--jq", ".[0].publishedAt")
+    stamp = out.strip() if code == 0 else ""
+    if not stamp or stamp == "null":
+        return None
+    when = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    return (datetime.datetime.now(datetime.timezone.utc) - when).total_seconds() / 3600
+
+
 def cmd_publish(a):
     folder = pathlib.Path(a.notes).resolve()
     platforms = getattr(a, "platforms", None)
+    add = getattr(a, "add", False)
     plan = []
     for repo in pick_repos(a.repos):
         version = sk.read_version(repo)
@@ -736,25 +942,123 @@ def cmd_publish(a):
         sk.git(repo, "fetch", "-q", "origin")
         if sk.git(repo, "rev-parse", "HEAD") != sk.git(repo, "rev-parse", "@{u}"):
             raise SystemExit(f"{repo}: HEAD isn't what origin has; push first")
-        if gh("release", "view", f"v{version}", "-R", f"{GH}/{repo}")[0] == 0:
-            raise SystemExit(f"{repo}: v{version} is already released")
+        released, names = released_asset_names(repo, version)
+        if released and not add:
+            raise SystemExit(f"{repo}: v{version} is already released (--add uploads the assets it lacks)")
+        if add and not released:
+            raise SystemExit(f"{repo}: v{version} isn't released; --add only adds to a release")
+        if not add and not getattr(a, "early", None):
+            # Checked before anything goes up, so a refused repo stops the whole publish (2026-12-05: next38 went out
+            # 11 h 40 min after Imaginators' previous release, nothing looked).
+            age = last_release_age_hours(repo)
+            if age is not None and age < RELEASE_GAP_HOURS:
+                left = RELEASE_GAP_HOURS - age
+                raise SystemExit(f"{repo}: its last release is {age:.1f} h old, at most one every {RELEASE_GAP_HOURS} h "
+                                 f"(RULES.md): wait {int(left)} h {int(left % 1 * 60) + 1} min, or --early \"<why>\" "
+                                 "for a crash fix or a broken setup")
         assets = sk.release_assets(repo, version, platforms)
-        plan.append((repo, version, assets, notes_for(repo, version, folder, assets)))
+        if add:
+            # Nothing new (they went up by hand before --add existed): only the notes are rewritten.
+            new = [p for p in assets.files if p.name not in names]
+            # The notes for everything on the release afterwards: a Windows release with the Linux tarball added
+            # by hand kept notes without the Linux install line (2026-12-04 self-check, five times).
+            whole = assets_with_released(names, sk.Assets(new, assets.platforms, assets.arches))
+            plan.append((repo, version, sk.Assets(new, assets.platforms, assets.arches),
+                         notes_for(repo, version, folder, whole)))
+        else:
+            plan.append((repo, version, assets, notes_for(repo, version, folder, assets)))
     for repo, version, assets, notes in plan:
         notes_file = sk.WORK / "release" / f"notes_{repo}_{version}.md"
         notes_file.parent.mkdir(parents=True, exist_ok=True)
         notes_file.write_text(notes, encoding="utf-8")
-        cmd = ["gh", "release", "create", f"v{version}", *map(str, assets.files), "-R", f"{GH}/{repo}",
-               "--title", sk.release_title(repo, version), "-F", str(notes_file), "--target", "main"]
-        if "-beta" in version:
-            cmd.append("--prerelease")
+        if add:
+            cmds = [["gh", "release", "edit", f"v{version}", "-R", f"{GH}/{repo}", "-F", str(notes_file)]]
+            if assets.files:
+                cmds.insert(0, ["gh", "release", "upload", f"v{version}", *map(str, assets.files), "-R", f"{GH}/{repo}"])
+        else:
+            cmd = ["gh", "release", "create", f"v{version}", *map(str, assets.files), "-R", f"{GH}/{repo}",
+                   "--title", sk.release_title(repo, version), "-F", str(notes_file), "--target", "main"]
+            if "-beta" in version:
+                cmd.append("--prerelease")
+            cmds = [cmd]
         if a.dry_run:
-            print(f"--- {repo} {version}: would run\n  {' '.join(cmd)}\n{notes}")
+            shown = "\n  ".join(" ".join(c) for c in cmds)
+            print(f"--- {repo} {version}: would run\n  {shown}\n{notes}")
             continue
-        code = run(cmd)
-        print(f"{repo}: v{version} {'released' if code == 0 else 'FAILED'}")
+        code = 0
+        for cmd in cmds:
+            code = run(cmd)
+            if code:
+                break
+        done = ("assets added, notes updated" if assets.files else "notes updated") if add else "released"
+        print(f"{repo}: v{version} {done if code == 0 else 'FAILED'}")
         if code:
             raise SystemExit(1)
+
+
+YANK_MARK = "> **Withdrawn:** "
+
+
+def yanked_notes(body, why):
+    """The release's notes with the reason on top; with why None, as they were before."""
+    lines = body.replace("\r\n", "\n")
+    if lines.startswith(YANK_MARK):
+        lines = lines.split("\n", 2)[2] if lines.count("\n") >= 2 else ""
+    return lines if why is None else f"{YANK_MARK}{why}\n\n{lines}"
+
+
+def cmd_yank(a):
+    """A bad release: its files come down (the launcher then offers new players the release before), the page stays and says why.
+    The files are kept in SKYLANDERS_WORK/yanked first, so --undo can put them back."""
+    repos = pick_repos(a.repos) if a.repos else []
+    if len(repos) != 1:
+        raise SystemExit("yank takes exactly one repository (--repos <Repo>)")
+    repo, tag = repos[0], f"v{a.version}"
+    if not sk.VERSION_RE.match(a.version):
+        raise SystemExit(f"{a.version!r} isn't a release version")
+    if not a.undo and not (a.why or "").strip():
+        raise SystemExit("say why (--why): the text stands on the release page, for players")
+    code, out = gh("release", "view", tag, "-R", f"{GH}/{repo}", "--json", "body,assets")
+    if code:
+        raise SystemExit(f"{repo}: no release {tag}")
+    info = json.loads(out)
+    online = {x["name"]: x["size"] for x in info["assets"]}
+    keep = sk.WORK / "yanked" / f"{repo}-{a.version}"
+    if a.undo:
+        files = sorted(p for p in keep.glob("*") if p.is_file() and p.name not in online) if keep.is_dir() else []
+        if not files and not online:
+            raise SystemExit(f"{repo}: nothing kept in {keep}")
+        print(f"{repo} {tag}: back up go {', '.join(p.name for p in files) or 'no files'}; the notes as before")
+    else:
+        if not online:
+            raise SystemExit(f"{repo}: {tag} has no files any more")
+        print(f"{repo} {tag}: down come {', '.join(sorted(online))} (kept in {keep}); on the page: {a.why}")
+    if a.dry_run:
+        return
+    if not a.undo:
+        keep.mkdir(parents=True, exist_ok=True)
+        if run(["gh", "release", "download", tag, "-R", f"{GH}/{repo}", "-D", str(keep), "--clobber"]):
+            raise SystemExit(f"{repo}: the files couldn't be fetched; nothing changed")
+        wrong = [n for n, size in online.items() if not (keep / n).is_file() or (keep / n).stat().st_size != size]
+        if wrong:
+            raise SystemExit(f"{repo}: not kept whole: {', '.join(wrong)}; nothing changed")
+    notes_dir = sk.WORK / "release"
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    notes_file = notes_dir / f"yank_{repo}_{a.version}.md"
+    notes_file.write_text(yanked_notes(info["body"], None if a.undo else a.why.strip()), encoding="utf-8")
+    # The page first: nobody finds files missing without a word.
+    if run(["gh", "release", "edit", tag, "-R", f"{GH}/{repo}", "-F", str(notes_file)]):
+        raise SystemExit(f"{repo}: the page couldn't be changed; the files are untouched")
+    if a.undo:
+        if files and run(["gh", "release", "upload", tag, *map(str, files), "-R", f"{GH}/{repo}"]):
+            raise SystemExit(f"{repo}: upload FAILED")
+        print(f"{repo}: {tag} is back")
+        return
+    for name in sorted(online):
+        if run(["gh", "release", "delete-asset", tag, name, "-R", f"{GH}/{repo}", "--yes"]):
+            raise SystemExit(f"{repo}: {name} is still there")
+    print(f"{repo}: {tag} withdrawn. Who has it already stays on it: release the last good code again under the next "
+          f"number (README, Going back)")
 
 
 def main():
@@ -791,11 +1095,22 @@ def main():
     s.add_argument("--platforms", nargs="+", metavar="OS",
                    help="assets to publish: windows, linux, or all (default: this machine's); "
                         "the notes describe only what is really there")
+    s.add_argument("--add", action="store_true",
+                   help="the release exists: upload the assets it lacks (e.g. --platforms linux after the "
+                        "Windows release) and rewrite its notes for everything on it")
+    s.add_argument("--early", metavar="WHY",
+                   help="publish although a repo's last release is under 20 hours old (a crash fix, a broken setup)")
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--repos", nargs="*")
+    s = sub.add_parser("yank", help="withdraw a bad release: its files down (kept here), the reason on its page")
+    s.add_argument("version")
+    s.add_argument("--repos", nargs="*", required=True, help="exactly one")
+    s.add_argument("--why", help="for the players, on the release page")
+    s.add_argument("--undo", action="store_true", help="the files back up, the notes as before")
+    s.add_argument("--dry-run", action="store_true")
     a = p.parse_args()
     {"status": cmd_status, "bump": cmd_bump, "version": cmd_version, "build": cmd_build,
-     "check": cmd_check, "publish": cmd_publish}[a.cmd](a)
+     "check": cmd_check, "publish": cmd_publish, "yank": cmd_yank}[a.cmd](a)
 
 
 if __name__ == "__main__":

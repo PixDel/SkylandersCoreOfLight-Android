@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -13,17 +14,33 @@
 #include <set>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
+#include <vector>
 
+#include "game_font.h"
+#include "game_modes_ui.h"
 #include "games.h"
+#include "hub_log.h"
 #include "profiles.h"
 #include "imgui.h"
+#include "launcher_style.h"
+#include "mark_groups.h"
 #include "nxe_art.h"
 #include "platform.h"
 #include "portal/figure_catalog.h"
 #include "portal/figure_file.h"
+#include "portal/imaginator_picture.h"
 #include "portal/menu_favourites.h"
+#include "portal/shared_files.h"
+#include "portal_rex/element_shape.h"
+#include "portal_rex/stone_portal.h"
+#include "soul_gems.h"
 #include "textures.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace coreoflight {
 namespace {
@@ -57,6 +74,24 @@ void DrawFavouriteStar(ImDrawList* dl, ImVec2 c, float r, float line) {
   dl->AddPolyline(pts, 10, Rgba(40, 25, 0), ImDrawFlags_Closed, line);
 }
 
+// A found Soul Gem's mark: the games' own gem, small: a violet pane with a blue ring in a pale pointed frame, on the
+// favourite star's dark disc.
+void DrawSoulGem(ImDrawList* dl, ImVec2 c, float r, int alpha = 255) {
+  constexpr float kPi = 3.14159265f;
+  constexpr int kPoints = 10;
+  dl->AddCircleFilled(c, r * 1.3f, Rgba(10, 12, 30, alpha * 225 / 255), 32);
+  ImVec2 pts[kPoints * 2];
+  for (int i = 0; i < kPoints * 2; ++i) {
+    const float a = -kPi / 2 + i * kPi / kPoints;
+    const float rr = (i % 2) ? r * 0.88f : r * 1.12f;
+    pts[i] = {c.x + std::cos(a) * rr, c.y + std::sin(a) * rr};
+  }
+  dl->AddConcavePolyFilled(pts, kPoints * 2, Rgba(224, 208, 164, alpha));
+  dl->AddCircleFilled(c, r * 0.76f, Rgba(116, 176, 226, alpha), 32);
+  dl->AddCircleFilled(c, r * 0.64f, Rgba(98, 44, 214, alpha), 32);
+  dl->AddCircleFilled({c.x, c.y - r * 0.06f}, r * 0.40f, Rgba(204, 96, 255, alpha), 24);
+}
+
 ImU32 ElementColor(sp::Element e) {
   switch (e) {
     case sp::Element::kMagic: return Rgba(160, 80, 220);
@@ -74,30 +109,37 @@ ImU32 ElementColor(sp::Element e) {
   }
 }
 
+// The colour behind a figure's portrait: its element's, dark, as on the portal menu's.
+ImU32 FaceColor(sp::Element e, int alpha) {
+  const ImVec4 c = ImGui::ColorConvertU32ToFloat4(ElementColor(e));
+  const auto dark = [](float v) { return 0.04f + 0.42f * v; };
+  return ImGui::ColorConvertFloat4ToU32({dark(c.x), dark(c.y), dark(c.z), float(alpha) / 255.0f});
+}
+
 const char* ElementDe(sp::Element e) {
   switch (e) {
     case sp::Element::kMagic: return "Magie";
     case sp::Element::kEarth: return "Erde";
     case sp::Element::kWater: return "Wasser";
     case sp::Element::kFire: return "Feuer";
-    case sp::Element::kTech: return "Technik";
-    case sp::Element::kUndead: return "Untot";
+    case sp::Element::kTech: return "Technologie";
+    case sp::Element::kUndead: return "Gespenster";
     case sp::Element::kLife: return "Leben";
     case sp::Element::kAir: return "Luft";
     case sp::Element::kLight: return "Licht";
-    case sp::Element::kDark: return "Dunkelheit";
+    case sp::Element::kDark: return "Schatten";
     case sp::Element::kKaos: return "Kaos";
     default: return "";
   }
 }
 
 float TextWidth(ImFont* font, float size, const std::string& text) {
-  return font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
+  return FontFor(font, text)->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
 }
 
 void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 col, const std::string& text,
           float wrap = 0.0f) {
-  dl->AddText(font, size, pos, col, text.c_str(), nullptr, wrap);
+  dl->AddText(FontFor(font, text), size, pos, col, text.c_str(), nullptr, wrap);
 }
 
 // Shortens `text` with "..." to fit `width`.
@@ -124,6 +166,17 @@ void LeftStripe(ImDrawList* dl, ImVec2 a, ImVec2 b, float w, float r, ImU32 col)
   dl->PathFillConvex(col);
 }
 
+// A day as the reader writes it, the same two ways as achievements.h FileTimeDate.
+std::string DayText(unsigned day, unsigned month, unsigned year, bool german) {
+  char text[32];
+  if (german) {
+    std::snprintf(text, sizeof(text), "%02u.%02u.%04u", day, month, year);
+  } else {
+    std::snprintf(text, sizeof(text), "%04u-%02u-%02u", year, month, day);
+  }
+  return text;
+}
+
 // A hint: the controller button or the keyboard key (hints.h), and what it does.
 float Hint(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, const char* button, ImU32 col,
            const char* label, const char* key = nullptr) {
@@ -139,11 +192,14 @@ std::string Category(std::string_view c, bool german) {
   // simply be "Skylander").
   if (c == "Cores") return german ? "Skylander" : "Skylanders";
   if (!german) return std::string(c);
+  // The German words are the discs' own, the newest game's where they differ: "Riesen", "Mini-Skylander", "Kreations-
+  // kristalle", "Eons Elite" (Imaginators), "Trap Master", "Swap Force", "LightCore" (Trap Team). No game names a chase
+  // variant. The portal menu's BadgeLabel says the same.
   static const std::pair<std::string_view, std::string_view> kDe[] = {
       {"Variants", "Varianten"},     {"Chase Variants", "Seltene Varianten"},
-      {"Items", "Magische Objekte"},   {"Sidekicks", "Sidekicks"},    {"LightCores", "LightCore"},
-      {"Giants", "Giants"},            {"Swappers", "Swapper"},       {"Trap Masters", "Fallen-Meister"},
-      {"Traps", "Fallen"},             {"Minis", "Minis"},            {"Eon's Elite", "Eons Elite"},
+      {"Items", "Magische Objekte"},   {"Sidekicks", "Mini-Skylander"}, {"LightCores", "LightCore"},
+      {"Giants", "Riesen"},            {"Swappers", "Swap Force"},    {"Trap Masters", "Trap Masters"},
+      {"Traps", "Fallen"},             {"Minis", "Mini-Skylander"},   {"Eon's Elite", "Eons Elite"},
       {"Vehicles", "Fahrzeuge"},       {"Vehicle Variants", "Fahrzeug-Varianten"},
       {"SuperChargers", "SuperChargers"}, {"Senseis", "Sensei"},      {"Sensei Variants", "Sensei-Varianten"},
       {"Villain Senseis", "Schurken-Sensei"}, {"Villain Variants", "Schurken-Varianten"},
@@ -155,19 +211,55 @@ std::string Category(std::string_view c, bool german) {
   return std::string(c);
 }
 
+// A Skylander's, vehicle's or crystal's element, or the one a trap is made for.
+sp::Element ElementOf(const sp::SkylanderInfo& info) {
+  const sp::Element element = sp::FigureElement(info);
+  return element != sp::Element::kNone ? element : sp::TrapElement(info);
+}
+
+// Kaos' symbol until Imaginators has left its own (element-kaos.png, since its versions of December 2026): the mark on his
+// forehead, six petals, white on a dark blue disc like the game's.
+void DrawKaosMark(ImDrawList* dl, ImVec2 c, float r) {
+  dl->AddCircleFilled(c, r, Rgba(16, 18, 84), 32);
+  skylanders::menu_draw::DrawElementShape(dl, c, r * 0.80f, sp::Element::kKaos, Rgba(232, 240, 250), 0, 0);
+}
+
 // The version badge in the menu's language ("Series 2" -> "Serie 2"), as the games' menus have it.
 std::string Badge(const std::string& badge, bool german) {
   if (!german) return badge;
   if (badge.starts_with("Series ")) return "Serie " + badge.substr(7);
   static const std::pair<std::string_view, std::string_view> kDe[] = {
       {"Variant", "Variante"}, {"Chase", "Seltene Variante"}, {"Vehicle", "Fahrzeug"}, {"Trap", "Falle"},
-      {"Trap Master", "Fallen-Meister"},
+      {"Giant", "Riese"}, {"Swapper", "Swap Force"}, {"Sidekick", "Mini-Skylander"}, {"Eon's Elite", "Eons Elite"},
+      {"Vehicle Variant", "Fahrzeug-Variante"}, {"Sensei Variant", "Sensei-Variante"},
+      {"Villain Variant", "Schurken-Variante"},
       {"Mini", "Mini-Skylander"}, {"Creation Crystal", "Kreationskristall"}, {"Villain Sensei", "Schurken-Sensei"},
   };
   for (const auto& [en, de] : kDe) {
     if (badge == en) return std::string(de);
   }
   return badge;
+}
+
+// A figure file's bytes, read so that a game's save renaming over the file at that moment still works: an ifstream
+// opens it on Windows without FILE_SHARE_DELETE, and SaveFigureFileAtomic's rename then fails (code review
+// 2026-12-07, with the library's worker reading at launcher start).
+std::optional<sp::FigureData> ReadFigureShared(const fs::path& path) {
+#ifdef _WIN32
+  const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return std::nullopt;
+  sp::FigureData data{};
+  DWORD got = 0;
+  LARGE_INTEGER size{};
+  const bool ok = GetFileSizeEx(h, &size) && size.QuadPart == LONGLONG(data.size()) &&
+                  ReadFile(h, data.data(), DWORD(data.size()), &got, nullptr) && got == data.size();
+  CloseHandle(h);
+  if (!ok) return std::nullopt;
+  return data;
+#else
+  return sp::LoadFigureFile(path);
+#endif
 }
 
 std::string PlayTime(uint32_t seconds, bool german) {
@@ -186,21 +278,54 @@ void FiguresScreen::Init(ImFont* regular, ImFont* bold, bool german) {
   regular_ = regular;
   bold_ = bold;
   german_ = german;
+  edit_page_.Init(regular, bold, german);
 }
 
-void FiguresScreen::Configure(bool only_mine, bool marks, bool progress) {
+void FiguresScreen::Configure(bool only_mine, bool marks, bool progress, bool edit) {
   // The progress counts every figure of a game, so the library opens on all of them then.
   all_ = !only_mine || progress;
   marks_enabled_ = marks;
   progress_ = progress;
+  edit_enabled_ = edit;
 }
 
-void FiguresScreen::Open(const fs::path& figures_dir) {
+void FiguresScreen::LoadGems() {
+  gems_.clear();
+  for (size_t i = 0; i < AllGames().size() && i < std::size(kGames); ++i) {
+    const SoulGemList list =
+        LoadSoulGems(AllGames()[i], ActiveProfile(), games_ && i < games_->size() ? (*games_)[i].exe : fs::path());
+    for (size_t g = 0; g < list.all.size(); ++g) {
+      const sp::SkylanderInfo* info =
+          list.all[g].has_toy ? sp::FindSkylander(list.all[g].toy, list.all[g].variant) : nullptr;
+      if (!info) continue;  // Imaginators' Creation Crystal classes
+      Gem gem{std::string(kGames[i])};
+      for (const SoulGemSlot& slot : list.slots) {
+        const int found = g < slot.found.size() ? slot.found[g] : 0;
+        if (found == 1) gem.state = GemState::kFound;
+        if (found == 2 && gem.state == GemState::kMissing) gem.state = GemState::kMaybe;
+      }
+      gems_[sp::FavouriteName(*info)].push_back(std::move(gem));
+    }
+  }
+}
+
+bool FiguresScreen::GemFound(const Figure& f) const {
+  const auto it = f.character.empty() ? gems_.end() : gems_.find(f.character);
+  return it != gems_.end() && std::any_of(it->second.begin(), it->second.end(),
+                                          [](const Gem& g) { return g.state == GemState::kFound; });
+}
+
+void FiguresScreen::Open(const fs::path& figures_dir, const std::vector<Found>* games) {
   open_ = true;
+  if (games) games_ = games;
+  LoadGems();
   copying_ = false;
   managing_ = false;
+  grouping_ = false;
+  editing_ = false;
   figures_dir_ = figures_dir;
   selected_ = 0;
+  versions_of_.clear();
   // Each game leaves the pictures it reads from its disc there (skylanders-portal
   // StartFigurePictureCache): looked for again on every open.
   pictures_dirs_ = {figures_dir.parent_path() / "Pictures"};
@@ -208,6 +333,8 @@ void FiguresScreen::Open(const fs::path& figures_dir) {
     pictures_dirs_.push_back(MainFiguresDir().parent_path() / "Pictures");
   }
   pictures_.clear();
+  imaginator_pictures_.clear();
+  listings_.clear();
   trees_.clear();
   tree_ = false;
   // The hats: each game's hats.txt, read oldest game first so the newest one's names win (and
@@ -225,12 +352,11 @@ void FiguresScreen::Open(const fs::path& figures_dir) {
         if (number <= 0 || number > 0xFFFF) continue;
         Hat hat{line.substr(tab1 + 1, tab2 - tab1 - 1), line.substr(tab2 + 1), {}};
         const fs::path picture = dir / ("hat-" + std::to_string(number) + ".png");
-        std::error_code exists_ec;
         Hat& known = hats_[uint16_t(number)];
         // A newer game's name, but an older game's picture when the newer one left none:
         // Imaginators names 266 hats and leaves 3 of their pictures, Trap Team 35 of 245, while
         // Swap Force and SuperChargers leave all of theirs.
-        hat.picture = fs::exists(picture, exists_ec) ? picture : known.picture;
+        hat.picture = Listed(dir, picture.filename()) ? picture : known.picture;
         known = std::move(hat);
       }
     }
@@ -238,6 +364,8 @@ void FiguresScreen::Open(const fs::path& figures_dir) {
   // The element symbols the same way: the newest game's, an older game's for the ones it has none
   // of (Light and Dark come only from Trap Team on, Kaos only from Imaginators).
   element_pictures_.clear();
+  kind_pictures_.clear();
+  class_pictures_.clear();
   for (const std::string_view game : kGames) {
     for (size_t root = pictures_dirs_.size(); root-- > 0;) {
       const fs::path dir = pictures_dirs_[root] / fs::path(std::u8string(game.begin(), game.end()));
@@ -245,8 +373,15 @@ void FiguresScreen::Open(const fs::path& figures_dir) {
         std::string name(sp::ElementName(sp::Element(e)));
         for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
         const fs::path picture = dir / ("element-" + name + ".png");
-        std::error_code exists_ec;
-        if (fs::exists(picture, exists_ec)) element_pictures_[e] = picture;
+        if (Listed(dir, picture.filename())) element_pictures_[e] = picture;
+      }
+      for (const char* kind : {"swapper", "sensei"}) {
+        const fs::path picture = dir / (std::string("kind-") + kind + ".png");
+        if (Listed(dir, picture.filename())) kind_pictures_[kind] = picture;
+      }
+      for (const sp::BattleClass& c : sp::kBattleClasses) {
+        const fs::path picture = dir / (std::string("class-") + c.picture + ".png");
+        if (Listed(dir, picture.filename())) class_pictures_[c.number] = picture;
       }
     }
   }
@@ -255,23 +390,61 @@ void FiguresScreen::Open(const fs::path& figures_dir) {
   std::set<std::pair<uint16_t, uint16_t>> have;
   // The games' copies of a real toy before they write to it (Figures\real): not a figure file of
   // its own to put on, but the toy is the player's, so it counts as owned (TrapTeamRecomp #22).
-  std::map<std::pair<uint16_t, uint16_t>, fs::path> real_toys;
+  // Creation crystals by their number too: each holds an Imaginator of its own, and three of one shape were one card
+  // (auraoflucario991 on Discord, 2026-12-22). 0 for every other toy.
+  std::map<std::tuple<uint16_t, uint16_t, uint32_t>, fs::path> real_toys;
+  // A real Spyro's Adventure chase toy's copy renamed to its chase name ("Red Drill Sergeant <uid>.dump", Core of
+  // Light #219; the games then keep that copy and name): owns the chase figure's card, not its base's.
+  std::map<const sp::SkylanderInfo*, fs::path> real_twins;
+  // Both filled after the walk from the copies found (sorted out per toy there).
+  struct RealCopy {
+    fs::path file;
+    uint16_t id = 0, variant = 0;
+    uint32_t uid = 0;                        // the toy's number: the first four bytes of block 0, low byte first
+    const sp::SkylanderInfo* twin = nullptr;  // the chase figure its name makes it, as the games' bridge reads it
+  };
+  std::vector<RealCopy> real_copies;
+  std::set<fs::path> seen;  // file_cache_ keeps these
   std::error_code ec;
   for (fs::recursive_directory_iterator it(figures_dir, ec), end; it != end; it.increment(ec)) {
     if (ec) break;
     if (!it->is_regular_file(ec)) continue;
+    seen.insert(it->path());
     if (IsRealToySubpath(it->path())) {
-      if (const auto copy = sp::LoadFigureFile(it->path())) {
-        real_toys.emplace(std::pair{sp::ReadFigureId(*copy), sp::ReadFigureVariant(*copy)}, it->path());
+      if (const auto copy = LoadCached(*it)) {
+        RealCopy c;
+        c.file = it->path();
+        c.id = sp::ReadFigureId(*copy);
+        c.variant = sp::ReadFigureVariant(*copy);
+        c.uid = uint32_t((*copy)[0]) | (uint32_t((*copy)[1]) << 8) | (uint32_t((*copy)[2]) << 16) |
+                (uint32_t((*copy)[3]) << 24);  // RealPortalBridge::UidOf (not linked here)
+        // As the games' real portal bridge takes a chase copy (real_portal_bridge.cpp Place): a .dump named exactly
+        // "<chase name> <this toy's number>" (any case; a " (2)" copy or another number isn't the toy's own), the
+        // chase figure asked with the toy's own id and variant.
+        const std::u8string stem8 = c.file.stem().u8string();
+        const std::string stem(stem8.begin(), stem8.end());
+        char number[16];
+        std::snprintf(number, sizeof(number), "%08X", c.uid);
+        const bool own_number =
+            stem.size() > 9 && stem[stem.size() - 9] == ' ' &&
+            std::equal(stem.end() - 8, stem.end(), number, [](char a, char b) {
+              return std::toupper(static_cast<unsigned char>(a)) == std::toupper(static_cast<unsigned char>(b));
+            });
+        if (c.file.extension() == ".dump" && own_number) {
+          const sp::SkylanderInfo* twin = sp::ChaseTwinOfFile(c.file, c.id, c.variant);
+          if (sp::IsMadeChaseTwin(twin)) c.twin = twin;
+        }
+        real_copies.push_back(std::move(c));
       }
       continue;
     }
-    const auto data = sp::LoadFigureFile(it->path());
+    const auto data = LoadCached(*it);
     if (!data) continue;
     Figure f;
     f.id = sp::ReadFigureId(*data);
     f.variant = sp::ReadFigureVariant(*data);
     f.file = it->path();
+    f.uid = uint32_t((*data)[0]) | (uint32_t((*data)[1]) << 8) | (uint32_t((*data)[2]) << 16) | (uint32_t((*data)[3]) << 24);
     f.owned = true;
     f.stats = sp::ParseFigureStats(*data);
     f.trap = sp::ReadTrapVillain(*data);
@@ -289,14 +462,31 @@ void FiguresScreen::Open(const fs::path& figures_dir) {
       f.game = std::string(info->game);
       f.category = std::string(info->category);
       f.badge = sp::VersionBadge(*info);
-      f.element = sp::FigureElement(*info);
+      // A chase figure's file ("Chrome Spyro.dump", Core of Light #195): its data is its base's (the same id and
+      // variant), the name, category and "Chase" badge its own; picture, element and lists stay the base's.
+      if (const sp::SkylanderInfo* twin = sp::ChaseTwinOfFile(it->path(), f.id, f.variant)) {
+        f.name = sp::DisplayName(twin->name);
+        f.category = std::string(twin->category);
+        f.badge = sp::VersionBadge(*twin);
+        f.twin = twin;
+      }
+      f.element = ElementOf(*info);
       f.character = sp::FavouriteName(*info);
     } else {
       f.name = stem;
       f.category = german_ ? "Unbekannt" : "Unknown";
     }
-    have.insert({f.id, f.variant});
+    // A chase figure's file owns that figure's card, not its base's (Every Skylander lists both).
+    if (!f.twin) have.insert({f.id, f.variant});
     owned_.push_back(std::move(f));
+  }
+  if (!ec) {
+    // Files gone from this folder (deleted, moved, a save's temporary file) leave the cache; other folders' stay.
+    const std::wstring root = figures_dir.wstring();
+    std::lock_guard<std::mutex> lock(cache_mutex_);
+    std::erase_if(file_cache_, [&](const auto& kv) {
+      return kv.first.wstring().starts_with(root) && !seen.contains(kv.first);
+    });
   }
   // The favourites, as the games' portal menu left them (or this screen).
   favourites_ = sp::LoadFavourites(FavouritesFile());
@@ -324,21 +514,49 @@ void FiguresScreen::Open(const fs::path& figures_dir) {
     f.game = std::string(info->game);
     f.category = std::string(info->category);
     f.badge = sp::VersionBadge(*info);
-    f.element = sp::FigureElement(*info);
+    f.element = ElementOf(*info);
     f.character = sp::FavouriteName(*info);
     owned_.push_back(std::move(f));
   }
+  // The real toys' copies per toy, as the bridge decides: with chase copies of one toy the first by name is the one
+  // the game uses, and a toy with a chase copy no longer owns its base figure's card through a plain-named copy (the
+  // game writes to the chase copy only; code review 2026-12-10: any eight hex digits, a " (2)" copy, a kept plain
+  // copy or a second chase name showed cards the game doesn't use).
+  std::sort(real_copies.begin(), real_copies.end(),
+            [](const RealCopy& a, const RealCopy& b) { return a.file < b.file; });
+  std::set<uint32_t> chase_toys;
+  for (const RealCopy& c : real_copies) {
+    if (c.twin && chase_toys.insert(c.uid).second) real_twins.emplace(c.twin, c.file);
+  }
+  for (const RealCopy& c : real_copies) {
+    if (chase_toys.contains(c.uid)) continue;
+    const sp::SkylanderInfo* info = sp::FindSkylander(c.id, c.variant);
+    const bool crystal = info && info->category == "Creation Crystals";
+    real_toys.emplace(std::tuple{c.id, c.variant, crystal ? c.uid : 0u}, c.file);
+  }
   for (const auto& [key, copy] : real_toys) {
-    const sp::SkylanderInfo* info = sp::FindSkylander(key.first, key.second);
+    const auto [toy_id, toy_variant, toy_number] = key;  // the number only of a crystal
+    const sp::SkylanderInfo* info = sp::FindSkylander(toy_id, toy_variant);
     if (!info) continue;
     // The catalog's version of it, as for the files above.
     const std::pair<uint16_t, uint16_t> plain{info->id, info->variant};
-    if (have.contains(plain) || marked_.contains(plain)) continue;
+    if (toy_number) {
+      // Its own dump in the folder already is its card; another crystal's isn't.
+      const uint32_t number = toy_number;
+      if (std::any_of(owned_.begin(), owned_.end(), [&](const Figure& mine) {
+            return mine.uid == number && mine.id == plain.first;
+          })) {
+        continue;
+      }
+    } else if (have.contains(plain) || marked_.contains(plain)) {
+      continue;
+    }
     const auto data = sp::LoadFigureFile(copy);
     if (!data) continue;
     Figure f;
     f.id = plain.first;
     f.variant = plain.second;
+    f.uid = toy_number;
     f.owned = true;
     f.stats = sp::ParseFigureStats(*data);
     f.trap = sp::ReadTrapVillain(*data);
@@ -347,9 +565,29 @@ void FiguresScreen::Open(const fs::path& figures_dir) {
     f.game = std::string(info->game);
     f.category = std::string(info->category);
     f.badge = sp::VersionBadge(*info);
-    f.element = sp::FigureElement(*info);
+    f.element = ElementOf(*info);
     f.character = sp::FavouriteName(*info);
     have.insert(plain);
+    owned_.push_back(std::move(f));
+  }
+  for (const auto& [twin, copy] : real_twins) {
+    // A figure file of it already owns its card (as `have` does for the plain figures above).
+    if (std::any_of(owned_.begin(), owned_.end(), [&](const Figure& mine) { return mine.twin == twin; })) continue;
+    const sp::SkylanderInfo* info = sp::ChaseTwinBase(*twin);
+    const auto data = info ? sp::LoadFigureFile(copy) : std::nullopt;
+    if (!data) continue;
+    Figure f;
+    f.id = info->id;
+    f.variant = info->variant;
+    f.owned = true;
+    f.stats = sp::ParseFigureStats(*data);
+    f.name = sp::DisplayName(twin->name);
+    f.game = std::string(info->game);
+    f.category = std::string(twin->category);
+    f.badge = sp::VersionBadge(*twin);
+    f.twin = twin;
+    f.element = ElementOf(*info);
+    f.character = sp::FavouriteName(*info);
     owned_.push_back(std::move(f));
   }
   // In release order, then by kind of figure as the catalog orders them, then by name.
@@ -362,6 +600,21 @@ void FiguresScreen::Open(const fs::path& figures_dir) {
   std::stable_sort(owned_.begin(), owned_.end(), [&](const Figure& a, const Figure& b) {
     return std::make_pair(game_index(a.game), a.name) < std::make_pair(game_index(b.game), b.name);
   });
+  // The mystery chests of one kind share a card with their number, as in the games' portal menu (Core of Light #290: a
+  // collection has dozens of each). Two files of one serial number are copies of one chest.
+  std::map<uint16_t, std::set<uint32_t>> chest_numbers;
+  for (const Figure& f : owned_) {
+    if (f.id == sp::kChestId && !f.file.empty()) chest_numbers[f.variant].insert(f.uid);
+  }
+  std::set<uint16_t> chest_cards;
+  std::erase_if(owned_, [&](Figure& f) {
+    const auto numbers = f.id == sp::kChestId ? chest_numbers.find(f.variant) : chest_numbers.end();
+    if (numbers == chest_numbers.end()) return false;
+    if (!chest_cards.insert(f.variant).second) return true;
+    f.chests = int(numbers->second.size());
+    f.name = sp::ChestCardName(std::move(f.name));
+    return false;
+  });
   for (const sp::SkylanderInfo& info : sp::AllSkylanders()) {
     if (info.category == "Unreleased") continue;
     Figure f;
@@ -371,28 +624,163 @@ void FiguresScreen::Open(const fs::path& figures_dir) {
     f.game = std::string(info.game);
     f.category = std::string(info.category);
     f.badge = sp::VersionBadge(info);
-    f.element = sp::FigureElement(info);
+    f.element = ElementOf(info);
     f.character = sp::FavouriteName(info);
     f.owned = have.contains({info.id, info.variant});
     f.marked = !f.owned && marked_.contains({info.id, info.variant});
     f.owned = f.owned || f.marked;
-    // The owner's figure of it, the one played furthest if there are several.
-    for (const Figure& mine : owned_) {
-      if (mine.id != f.id || mine.variant != f.variant) continue;
-      if (!f.stats || (mine.stats && mine.stats->xp > f.stats->xp)) {
-        f.stats = mine.stats;
-        f.file = mine.file;
+    // The owner's figure of it, the one played furthest if there are several (a chase figure's file is its own).
+    auto pick = [&](Figure& card) {
+      for (const Figure& mine : owned_) {
+        if (mine.id != card.id || mine.variant != card.variant || mine.twin != card.twin) continue;
+        if (!card.stats || (mine.stats && mine.stats->xp > card.stats->xp)) {
+          card.stats = mine.stats;
+          card.file = mine.file;
+        }
+      }
+    };
+    pick(f);
+    // The player's crystals of this kind: a card each, under the Imaginator's name (their card stood for the one played
+    // furthest). Two files of one number are copies of one crystal.
+    if (info.category == "Creation Crystals") {
+      std::set<uint32_t> numbers;
+      for (const Figure& mine : owned_) {
+        if (mine.id != f.id || mine.variant != f.variant || mine.marked || !numbers.insert(mine.uid).second) continue;
+        Figure card = mine;
+        card.another = numbers.size() > 1;
+        catalog_.push_back(std::move(card));
+      }
+      if (!numbers.empty()) continue;
+    }
+    const Figure base = f;
+    catalog_.push_back(std::move(f));
+    // Its chase figures after it, like the portal menu's versions (Core of Light #195): Spyro's Adventure's always,
+    // the one-off toys known by a file's name only where such a file is.
+    std::vector<const sp::SkylanderInfo*> twins;
+    for (const sp::SkylanderInfo& twin : sp::ChaseTwins()) {
+      if (sp::ChaseTwinBase(twin) == &info) twins.push_back(&twin);
+    }
+    for (const sp::SkylanderInfo& twin : sp::FileNameTwins()) {
+      if (sp::ChaseTwinBase(twin) != &info) continue;
+      if (std::any_of(owned_.begin(), owned_.end(), [&](const Figure& mine) { return mine.twin == &twin; })) {
+        twins.push_back(&twin);
       }
     }
-    catalog_.push_back(std::move(f));
+    for (const sp::SkylanderInfo* twin : twins) {
+      Figure t = base;
+      t.name = sp::DisplayName(twin->name);
+      t.category = std::string(twin->category);
+      t.badge = sp::VersionBadge(*twin);
+      t.twin = twin;
+      t.stats.reset();
+      t.file.clear();
+      t.marked = false;
+      t.owned = std::any_of(owned_.begin(), owned_.end(), [&](const Figure& mine) { return mine.twin == twin; });
+      pick(t);
+      catalog_.push_back(std::move(t));
+    }
   }
 }
 
 fs::path FiguresScreen::MarksFile() const { return figures_dir_.parent_path() / "owned.txt"; }
 
+bool FiguresScreen::Listed(const fs::path& dir, const fs::path& name) {
+  // On Windows a name matches in any case, as fs::exists did there.
+  auto key = [](const fs::path& n) {
+#ifdef _WIN32
+    std::wstring w = n.wstring();
+    for (wchar_t& c : w) {
+      if (c >= L'A' && c <= L'Z') c = wchar_t(c - L'A' + L'a');
+    }
+    return fs::path(w);
+#else
+    return n;
+#endif
+  };
+  // While a game runs it writes pictures (StartFigurePictureCache): a listing would miss the new ones.
+  if (game_running_) {
+    std::error_code ec;
+    return fs::exists(dir / name, ec);
+  }
+  auto it = listings_.find(dir);
+  if (it == listings_.end()) {
+    std::set<fs::path> names;
+    std::error_code ec;
+    for (fs::directory_iterator e(dir, ec), end; !ec && e != end; e.increment(ec)) {
+      names.insert(key(e->path().filename()));
+    }
+    it = listings_.emplace(dir, std::move(names)).first;
+  }
+  return it->second.contains(key(name));
+}
+
+std::optional<sp::FigureData> FiguresScreen::LoadCached(const fs::directory_entry& entry) {
+  // SaveFigureFileAtomic's temporary file ("figure-<hex>.tmp"), caught in the middle of a save: not a figure.
+  {
+    std::wstring ext = entry.path().extension().wstring();
+    for (wchar_t& c : ext) {
+      if (c >= L'A' && c <= L'Z') c = wchar_t(c - L'A' + L'a');
+    }
+    if (ext == L".tmp") return std::nullopt;
+  }
+  // Size and time come with the directory listing on Windows (no open), from a stat elsewhere; a symlink's are
+  // its own there, so its target's are asked for.
+  std::error_code ec;
+  const bool link = entry.is_symlink(ec);
+  const uintmax_t size = link ? fs::file_size(entry.path(), ec) : entry.file_size(ec);
+  if (ec) return ReadFigureShared(entry.path());
+  const fs::file_time_type written = link ? fs::last_write_time(entry.path(), ec) : entry.last_write_time(ec);
+  if (ec) return ReadFigureShared(entry.path());
+  {
+    std::lock_guard<std::mutex> lock(cache_mutex_);
+    const auto it = file_cache_.find(entry.path());
+    // Trusted only if the file was already 3 s old when read: a second write within the same tick of a coarse
+    // timestamp (2 s on FAT) keeps the time, so a file read right after a write is read again.
+    if (it != file_cache_.end() && it->second.size == size && it->second.written == written &&
+        it->second.written + std::chrono::seconds(3) <= it->second.read) {
+      return it->second.data;
+    }
+  }
+  const fs::file_time_type read = fs::file_time_type::clock::now();
+  // Another size is no figure file (LoadFigureFile says the same): not opened at all.
+  std::optional<sp::FigureData> data = size == sp::kFigureSize ? ReadFigureShared(entry.path()) : std::nullopt;
+  std::lock_guard<std::mutex> lock(cache_mutex_);
+  file_cache_[entry.path()] = CachedFile{written, read, size, data};
+  return data;
+}
+
+void FiguresScreen::Prewarm(const fs::path& figures_dir) {
+  if (prewarm_running_) return;
+  if (prewarm_.joinable()) prewarm_.join();
+  prewarm_running_ = true;
+  prewarm_ = std::thread([this, figures_dir] {
+    try {
+      std::error_code ec;
+      for (fs::recursive_directory_iterator it(figures_dir, ec), end; it != end && !stop_prewarm_; it.increment(ec)) {
+        if (ec) break;
+        if (it->is_regular_file(ec)) LoadCached(*it);
+      }
+    } catch (...) {
+      // Only a read ahead: Open reads the files itself.
+    }
+    prewarm_running_ = false;
+  });
+}
+
+FiguresScreen::~FiguresScreen() {
+  stop_prewarm_ = true;
+  if (prewarm_.joinable()) prewarm_.join();
+}
+
 void FiguresScreen::ToggleMark(const Figure& f) {
-  const auto key = std::make_pair(f.id, f.variant);
+  const auto key = std::make_pair(f.id, f.variant);  // f is in one of the lists SaveMarks reads again
   if (!marked_.erase(key)) marked_.insert(key);
+  if (!SaveMarks()) return;
+  // Not a chase card: it has the same id and variant, comes right after, and takes no mark (review).
+  Select([&](const Figure& other) { return other.id == key.first && other.variant == key.second && !other.twin; });
+}
+
+bool FiguresScreen::SaveMarks() {
   std::string text = "# Skylanders: Core of Light, the figures marked \"I own it\" (id, variant)\n";
   for (const auto& [id, variant] : marked_) text += std::to_string(id) + "\t" + std::to_string(variant) + "\n";
   std::error_code ec;
@@ -401,19 +789,45 @@ void FiguresScreen::ToggleMark(const Figure& f) {
   {
     std::ofstream out(temp, std::ios::binary | std::ios::trunc);
     out << text;
-    if (!out) return;
+    if (!out) return false;
   }
   fs::rename(temp, MarksFile(), ec);
-  // The lists again (f is one of them: only `key` is used from here), the same figure chosen.
+  const bool written = !ec;
   const int tab = tab_;
   const bool all = all_;
+  const std::string versions = versions_of_;
   Open(figures_dir_);
   tab_ = tab;
   all_ = all;
-  const std::vector<const Figure*> shown = Shown();
-  for (size_t i = 0; i < shown.size(); ++i) {
-    if (shown[i]->id == key.first && shown[i]->variant == key.second) selected_ = int(i);
+  versions_of_ = versions;
+  return written;
+}
+
+void FiguresScreen::OpenGroups() {
+  groups_.clear();
+  CountGroups();
+  for (MarkGroup& g : groups_) g.chosen = MarkGroupPlace(g.name) < kMarkGroupsChosen;
+  group_at_ = 0;
+  message_.clear();
+  grouping_ = !groups_.empty();
+}
+
+void FiguresScreen::CountGroups() {
+  for (MarkGroup& g : groups_) g.total = g.missing = g.marked = 0;
+  for (const Figure& f : catalog_) {
+    if (f.twin || f.another || (tab_ >= 0 && f.game != kGames[tab_])) continue;
+    const sp::SkylanderInfo* info = sp::FindSkylander(f.id, f.variant);
+    if (!info) continue;
+    const std::string name = MarkGroupOf(*info);
+    auto g = std::find_if(groups_.begin(), groups_.end(), [&](const MarkGroup& have) { return have.name == name; });
+    if (g == groups_.end()) g = groups_.insert(groups_.end(), MarkGroup{name});
+    ++g->total;
+    g->missing += f.owned ? 0 : 1;
+    g->marked += f.marked ? 1 : 0;
   }
+  std::stable_sort(groups_.begin(), groups_.end(), [](const MarkGroup& a, const MarkGroup& b) {
+    return MarkGroupPlace(a.name) < MarkGroupPlace(b.name);
+  });
 }
 
 // Player 1's file of the games' portal menu (skylanders-portal portal_menu.cpp FavouritesFile):
@@ -437,19 +851,28 @@ void FiguresScreen::ToggleFavourite(const Figure& f) {
     message_ = german_ ? "Die Favoriten lie\xC3\x9F" "en sich nicht speichern." : "Could not save the favourites.";
   } else {
     message_ = added ? (german_ ? f.character + " ist jetzt ein Favorit." : f.character + " is a favourite now.")
-                     : (german_ ? f.character + " ist kein Favorit mehr." : f.character + " is no favourite any more.");
+                     : (german_ ? f.character + " ist kein Favorit mehr." : f.character + " is no longer a favourite.");
   }
   message_until_ = ImGui::GetTime() + 4.0;
+  message_kind_ = NoticeKind::kInfo;
 }
 
 const fs::path* FiguresScreen::Picture(const Figure& f) {
+  // An Imaginator's own picture, as in the games' portal menu (Core of Light #296).
+  if (f.uid && f.category == "Creation Crystals") {
+    auto it = imaginator_pictures_.find(f.uid);
+    if (it == imaginator_pictures_.end()) {
+      it = imaginator_pictures_.emplace(f.uid, sp::FindImaginatorPicture(
+          FiguresDir(), f.file, f.stats ? f.stats->nickname : std::string(), f.uid)).first;
+    }
+    if (!it->second.empty()) return &it->second;
+  }
   const auto key = std::make_pair(f.id, f.variant);
   auto it = pictures_.find(key);
   if (it == pictures_.end()) {
     fs::path found;
     char name[32];
     std::snprintf(name, sizeof(name), "%u-%u.png", unsigned(f.id), unsigned(f.variant));
-    std::error_code ec;
     // The figure's own game first (the owner's wish, 2026-10-22: each figure as its own game shows
     // it, as games.cpp FigurePicture does for the cards), then the newest game, which knows the
     // most characters.
@@ -459,8 +882,8 @@ const fs::path* FiguresScreen::Picture(const Figure& f) {
     for (const std::string_view game : games) {
       for (const fs::path& root : pictures_dirs_) {
         if (!found.empty()) break;
-        const fs::path p = root / fs::path(std::u8string(game.begin(), game.end())) / name;
-        if (fs::exists(p, ec)) found = p;
+        const fs::path dir = root / fs::path(std::u8string(game.begin(), game.end()));
+        if (Listed(dir, name)) found = dir / name;
       }
     }
     it = pictures_.emplace(key, found).first;
@@ -533,6 +956,114 @@ bool FiguresScreen::Owned(const Figure& f, const UpgradePath& path, const Upgrad
   return bit >= 0 && ((f.stats->upgrades >> bit) & 1);
 }
 
+bool FiguresScreen::CanEdit(const Figure& f) const {
+  return edit_enabled_ && !f.file.empty() && KindOf(f) == 0 && f.category != "Items";
+}
+
+void FiguresScreen::DrawMessage(float width, float u) {
+  if (message_.empty() || ImGui::GetTime() >= message_until_) return;
+  DrawNotice(ImGui::GetForegroundDrawList(), bold_, regular_, {width - 40 * u, 18 * u}, true, std::min(560 * u, width - 80 * u), u,
+             message_kind_, message_);
+}
+
+void FiguresScreen::OpenEdit(const Figure& f) {
+  const auto say = [&](const std::string& why) {
+    message_ = why;
+    message_until_ = ImGui::GetTime() + 5.0;
+    message_kind_ = NoticeKind::kInfo;
+  };
+  // A run is only one while its figures come up by playing.
+  if (const RunKind run = games_ ? ActiveRunKind(*games_) : RunKind::kNormal; run == RunKind::kSoulGems || run == RunKind::kNuzlocke) {
+    say(run == RunKind::kNuzlocke
+            ? (german_ ? "Nicht w\xC3\xA4hrend eines Nuzlocke-Laufs: Da z\xC3\xA4hlt, was du erspielst."
+                       : "Not during a Nuzlocke run: what counts there is what you earn by playing.")
+            : (german_ ? "Nicht w\xC3\xA4hrend eines Seelenstein-Laufs: Da z\xC3\xA4hlt, was du erspielst."
+                       : "Not during a Soul Gem run: what counts there is what you earn by playing."));
+    return;
+  }
+  FigureEditPage::Subject subject;
+  subject.name = f.name;
+  subject.id = f.id;
+  subject.file = f.file;
+  subject.figures_dir = figures_dir_;
+  if (const UpgradeTree* tree = TreeOf(f)) {
+    // Which of its row an upgrade is, from its bit on the figure (skylanders-portal figure_edit.h).
+    const sp::UpgradeLayout layout = sp::UpgradeLayoutOf(f.id);
+    for (const UpgradePath& path : tree->paths) {
+      if (path.kind == 2 && (path.number < 0 || path.number > 1)) continue;
+      if (path.kind == 2) {
+        subject.path_names[path.number] = path.name;
+        subject.path_descriptions[path.number] = path.description;
+      }
+      for (const Upgrade& up : path.upgrades) {
+        FigureEditPage::Tile tile{sp::UpgradeRow::kBasic, 0, up.name, up.description, up.cost, up.picture};
+        int count = 1;
+        switch (path.kind) {
+          case 1: tile.n = up.bit - 2; count = layout.basic; break;
+          case 2:
+            tile.row = path.number ? sp::UpgradeRow::kPath2 : sp::UpgradeRow::kPath1;
+            tile.n = up.bit - 2 - layout.basic;
+            count = layout.path;
+            break;
+          case 3: tile.row = sp::UpgradeRow::kSoulGem; break;
+          case 4: tile.row = sp::UpgradeRow::kWowPow; break;
+          default: count = 0; break;  // the attacks it always has
+        }
+        if (tile.n < 0 || tile.n >= count) continue;
+        // A Wow Pow of several parts is one on the figure.
+        if (std::any_of(subject.tiles.begin(), subject.tiles.end(),
+                        [&](const FigureEditPage::Tile& t) { return t.row == tile.row && t.n == tile.n; })) {
+          continue;
+        }
+        subject.tiles.push_back(std::move(tile));
+      }
+    }
+  }
+  for (const auto& [number, hat] : hats_) {
+    if (sp::HatExists(number)) subject.hats.push_back({number, hat.name, hat.bonuses, hat.picture});
+  }
+  subject.portrait = [this, f](ImDrawList* dl, ImVec2 c, float r) {
+    dl->AddCircleFilled(c, r + 5, Rgba(14, 20, 48), 64);
+    DrawFace(dl, c, r, f, 255, 255);
+  };
+  // Also a game that wasn't started from here (GameRuns: who holds its data folder).
+  subject.locked = [this] {
+    return game_running_ || (games_ && std::any_of(games_->begin(), games_->end(), [](const Found& g) { return !g.exe.empty() && GameRuns(g); }));
+  };
+  if (const std::string why = edit_page_.Open(std::move(subject)); !why.empty()) {
+    say(why);
+    return;
+  }
+  message_.clear();
+  edit_figure_ = f;
+  editing_ = true;
+}
+
+// Back where it was opened, the lists read again when the file was written.
+void FiguresScreen::CloseEdit() {
+  editing_ = false;
+  if (!edit_page_.wrote()) return;
+  const int tab = tab_, kind = kind_, selected = selected_, scroll = grid_scroll_, tree_index = tree_index_;
+  const bool all = all_, tree = tree_;
+  const std::string versions = versions_of_;
+  const fs::path file = edit_figure_.file;
+  Open(figures_dir_);
+  tab_ = tab;
+  kind_ = kind;
+  all_ = all;
+  versions_of_ = versions;
+  selected_ = selected;
+  grid_scroll_ = scroll;
+  Select([&](const Figure& other) { return other.file == file; });
+  if (!tree) return;
+  for (const Figure& other : owned_) {
+    if (other.file != file) continue;
+    tree_ = true;
+    tree_figure_ = other;
+    tree_index_ = tree_index;
+  }
+}
+
 void FiguresScreen::DrawTree(float width, float height, float u) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImGuiIO& io = ImGui::GetIO();
@@ -556,7 +1087,8 @@ void FiguresScreen::DrawTree(float width, float height, float u) {
     float x, y;
   };
   std::vector<Cell> cells;
-  const float left = 48 * u, top = 124 * u, bottom = height - 80 * u;
+  DrawPageTitle(dl, bold_, regular_, u, tree_figure_.name, german_ ? "Verbesserungen" : "Upgrades");
+  const float left = 48 * u, top = 86 * u, bottom = PageBottom(height, u);
   const float panel_w = std::min(380 * u, width * 0.3f);
   const float area_w = width - 2 * left - panel_w - 24 * u;
   const float col_w = area_w * 0.5f;
@@ -576,7 +1108,7 @@ void FiguresScreen::DrawTree(float width, float height, float u) {
     if (label.empty()) {
       switch (path.kind) {
         case 0: label = german_ ? "Angriffe" : "Attacks"; break;
-        case 1: label = german_ ? "Grund-Upgrades" : "Basic upgrades"; break;
+        case 1: label = german_ ? "Einfache Verbesserungen" : "Basic upgrades"; break;
         case 3: label = german_ ? "Seelenstein" : "Soul Gem"; break;
         case 4: label = "Wow Pow"; break;
         default: label = german_ ? "Pfad" : "Path"; break;
@@ -594,7 +1126,8 @@ void FiguresScreen::DrawTree(float width, float height, float u) {
           (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
         tree_index_ = index;
       }
-      dl->AddRectFilled(a, b, owned ? Rgba(60, 70, 140) : Rgba(30, 34, 60), 10 * u);
+      if (chosen) dl->AddRectFilled({a.x - 5 * u, a.y - 5 * u}, {b.x + 5 * u, b.y + 5 * u}, Rgba(255, 204, 64, 60), 15 * u);
+      dl->AddRectFilled(a, b, owned ? Rgba(52, 84, 160) : Rgba(14, 22, 52), 10 * u);
       const ImTextureID texture = up.picture.empty() ? ImTextureID{} : LoadTexture(up.picture);
       if (texture) {
         dl->AddImageRounded(texture, a, b, {0, 0}, {1, 1}, owned ? kWhite : Rgba(255, 255, 255, 80), 10 * u);
@@ -669,41 +1202,77 @@ void FiguresScreen::DrawTree(float width, float height, float u) {
   Text(dl, regular_, 17 * u, {x, y}, owned ? Rgba(110, 220, 110) : kGold, status, w);
   y += 30 * u;
   Text(dl, regular_, 17 * u, {x, y}, kDim, up->description, w);
-  float hx = left;
-  const float hy = height - 52 * u;
-  hx = Hint(dl, bold_, 22 * u, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
+  const ImVec2 foot = hint_bar_.Begin(dl, width, height, u);
+  float hx = foot.x;
+  const float hy = foot.y, hs = hint_bar_.Size();
+  if (CanEdit(tree_figure_)) {
+    hx = Hint(dl, bold_, hs, {hx, hy}, "X", Rgba(50, 120, 220), german_ ? "Bearbeiten" : "Edit");
+    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false) || ImGui::IsKeyPressed(ImGuiKey_X, false)) OpenEdit(tree_figure_);
+  }
+  DrawMessage(width, u);
+  hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
+  hint_bar_.End(hx);
 }
 
 std::vector<int> FiguresScreen::Tabs() const {
   std::vector<int> tabs = {kTabEvery};
   // The favourites' tab once there is one (as in the games' portal menu), whichever list is shown.
   if (!favourites_.empty()) tabs.push_back(kTabFavourites);
-  for (int g = 0; g < int(std::size(kGames)); ++g) tabs.push_back(g);
-  tabs.push_back(kTabItems);
+  // Android: only the games it has. The later games' figures stay under "Every game".
+  for (int g = 0; g < int(std::min(std::size(kGames), AllGames().size())); ++g) tabs.push_back(g);
   return tabs;
 }
 
-std::vector<const FiguresScreen::Figure*> FiguresScreen::Shown() const {
+int FiguresScreen::VersionsOf(const Figure& f, const std::vector<const Figure*>& all) const {
+  // The crystals, traps and items stand for themselves.
+  const int kind = KindOf(f);
+  if (f.character.empty() || (kind != 0 && kind != kKindVehicles)) return 1;
+  return int(std::count_if(all.begin(), all.end(), [&](const Figure* other) {
+    return other->character == f.character && KindOf(*other) == kind;
+  }));
+}
+
+template <typename Is>
+void FiguresScreen::Select(Is is) {
+  const std::vector<const Figure*> shown = Shown();
+  for (size_t i = 0; i < shown.size(); ++i) {
+    if (is(*shown[i])) {
+      selected_ = int(i);
+      return;
+    }
+  }
+  // Behind another version on its card.
+  for (const Figure* f : Shown(false)) {
+    if (!is(*f)) continue;
+    for (size_t i = 0; i < shown.size(); ++i) {
+      if (!f->character.empty() && shown[i]->character == f->character) {
+        selected_ = int(i);
+        return;
+      }
+    }
+  }
+}
+
+void FiguresScreen::CloseVersions() {
+  const std::string name = std::exchange(versions_of_, {});
+  selected_ = 0;
+  Select([&](const Figure& f) { return f.character == name; });
+}
+
+std::vector<const FiguresScreen::Figure*> FiguresScreen::Shown(bool cards) const {
   std::vector<const Figure*> out;
   const auto& list = all_ ? catalog_ : owned_;
-  // The last tab: the magic items (and adventure packs) of every game, by game, as the lists are.
-  const bool items_tab = tab_ == kTabItems;
   for (const Figure& f : list) {
-    const bool item = f.category == "Items";
     if (tab_ == kTabFavourites && !IsFavourite(f)) continue;
-    if (items_tab ? item : !item && (tab_ < 0 || f.game == kGames[tab_])) {
-      // The chip: an element shows that element's characters, a kind chip (traps, vehicles,
-      // crystals) that kind; "every" (0) all of them.
-      const int kind = KindOf(f);
-      if (!items_tab && element_ > 0 && (kind != 0 || int(f.element) != element_)) continue;
-      if (!items_tab && element_ < 0 && kind != element_) continue;
-      out.push_back(&f);
-    }
+    if (tab_ >= 0 && f.game != kGames[tab_]) continue;
+    // The favourites are shown together, whatever they are; a game's figures one kind at a time (Kinds).
+    if (tab_ != kTabFavourites && KindOf(f) != kind_) continue;
+    out.push_back(&f);
   }
   // A game's figures by element, in the games' order (Magic first, Light and Dark last), the
   // characters without one after them, then the crystals, vehicles and traps; within each as the
   // lists are.
-  if (!items_tab && tab_ >= 0) {
+  if (tab_ >= 0 && kind_ != kKindItems) {
     std::stable_sort(out.begin(), out.end(), [](const Figure* a, const Figure* b) {
       auto key = [](const Figure* f) {
         const int kind = KindOf(*f);
@@ -712,30 +1281,76 @@ std::vector<const FiguresScreen::Figure*> FiguresScreen::Shown() const {
       return key(a) < key(b);
     });
   }
-  return out;
+  if (!versions_of_.empty()) {
+    std::erase_if(out, [&](const Figure* f) { return f->character != versions_of_; });
+    return out;
+  }
+  if (!cards) return out;
+  // One card per Skylander, where its first version is: of the ones the owner has, the normal one (Spyro, not Dark
+  // Spyro) from the earliest game, as in the portal menu (cakemc and auraoflucario991 on Discord, 2026-12-22; before,
+  // the one played most).
+  const auto better = [](const Figure* a, const Figure* b) {
+    const auto rank = [](const Figure* f) {
+      const bool special = f->twin || f->category.find("Variants") != std::string::npos ||
+                           f->category == "LightCores" || f->category == "Eon's Elite" || f->category == "Unreleased";
+      const int game = int(std::find(std::begin(kGames), std::end(kGames), f->game) - std::begin(kGames));
+      return std::make_tuple(f->owned, !special, -game, -int(f->variant));
+    };
+    return rank(a) > rank(b);
+  };
+  std::map<std::pair<std::string, int>, size_t> at;
+  std::vector<const Figure*> one;
+  for (const Figure* f : out) {
+    const int kind = KindOf(*f);
+    if (f->character.empty() || (kind != 0 && kind != kKindVehicles)) {
+      one.push_back(f);
+      continue;
+    }
+    const auto [it, first] = at.emplace(std::make_pair(f->character, kind), one.size());
+    if (first) one.push_back(f);
+    else if (better(f, one[it->second])) one[it->second] = f;
+  }
+  return one;
+}
+
+const sp::BattleClass* FiguresScreen::ClassOf(const Figure& f) {
+  if (f.category != "Creation Crystals") return sp::SenseiBattleClass(f.id);
+  return f.stats && f.stats->battle_class ? sp::FindBattleClass(*f.stats->battle_class) : nullptr;
 }
 
 int FiguresScreen::KindOf(const Figure& f) {
-  if (f.category == "Traps") return kKindTraps;
-  if (f.category == "Vehicles" || f.category == "Vehicle Variants") return kKindVehicles;
-  if (f.category == "Creation Crystals") return kKindCrystals;
+  // By the toy's number, not the category: the never released ones are all under "Unreleased", the chase vehicles
+  // under "Chase Variants".
+  if (f.category == "Items") return kKindItems;
+  if (f.id >= 210 && f.id <= 220) return kKindTraps;
+  if (f.id >= 3220 && f.id <= 3241) return kKindVehicles;
+  if (f.id >= 680 && f.id <= 699 || f.category == "Creation Crystals") return kKindCrystals;
   return 0;
 }
 
-std::vector<int> FiguresScreen::Elements() const {
+std::vector<int> FiguresScreen::Kinds() const {
   std::vector<int> out;
-  if (tab_ == kTabItems) return out;
+  if (tab_ == kTabFavourites) return out;
   for (const Figure& f : all_ ? catalog_ : owned_) {
-    if (f.category == "Items") continue;
     if (tab_ >= 0 && f.game != kGames[tab_]) continue;
-    if (tab_ == kTabFavourites && !IsFavourite(f)) continue;
     const int kind = KindOf(f);
-    const int chip = kind ? kind : f.element == sp::Element::kNone ? 0 : int(f.element);
-    if (chip && std::find(out.begin(), out.end(), chip) == out.end()) out.push_back(chip);
+    if (std::find(out.begin(), out.end(), kind) == out.end()) out.push_back(kind);
   }
-  // The elements in their order, then the kinds (crystals, vehicles, traps).
-  std::sort(out.begin(), out.end(), [](int a, int b) { return (a > 0 ? a : 100 - a) < (b > 0 ? b : 100 - b); });
+  // The Skylanders first, then crystals, vehicles, traps and the magic items.
+  std::sort(out.begin(), out.end(), std::greater<int>());
   return out;
+}
+
+void FiguresScreen::DrawFace(ImDrawList* dl, ImVec2 c, float r, const Figure& f, int grey, int alpha) {
+  dl->AddCircleFilled(c, r, FaceColor(f.element, alpha), 64);
+  const fs::path* picture = Picture(f);
+  if (const ImTextureID texture = picture ? LoadTexture(*picture) : ImTextureID{}) {
+    DrawRoundPicture(dl, texture, c, r, Rgba(grey, grey, grey, alpha));
+    return;
+  }
+  // No game has left a picture of it: its first letter.
+  const std::string initial = f.name.substr(0, 1);
+  Text(dl, bold_, r, {c.x - TextWidth(bold_, r, initial) * 0.5f, c.y - r * 0.6f}, Rgba(255, 255, 255, alpha), initial);
 }
 
 void FiguresScreen::Draw(float width, float height) {
@@ -754,24 +1369,15 @@ void FiguresScreen::Draw(float width, float height) {
     tab_ = kTabEvery;
     selected_ = 0;
   }
-  // A game's tab over that game's dashboard background (kGames is AllGames' order); every game's
+  // A game's tab over that game's dashboard background and in its font (kGames is AllGames' order); every game's
   // over the plain blue.
+  const GameFontScope font{tab_ >= 0 ? tab_ : kEveryGame};
   DrawBackdrop(dl, width, height, tab_ >= 0 ? GameBackground(size_t(tab_)) : fs::path(), true);
-  Text(dl, bold_, 22 * u, {48 * u, 30 * u}, kDim,
-       tree_ ? (german_ ? "UPGRADES" : "UPGRADES") : board_ ? (german_ ? "FIGUREN" : "FIGURES")
-                                                        : (german_ ? "FIGUREN" : "FIGURES"));
-  Text(dl, bold_, 44 * u, {46 * u, 52 * u}, kGold,
-       tree_ ? tree_figure_.name
-       : board_ ? std::string(german_ ? "Rangliste" : "Leaderboard")
-       : tab_ == kTabItems
-           ? (all_ ? (german_ ? "Alle Magischen Objekte" : "Every magic item")
-                   : (german_ ? "Meine Magischen Objekte" : "My magic items"))
-       : tab_ == kTabFavourites
-           ? (all_ ? (german_ ? "Alle Favoriten" : "Every favourite") : (german_ ? "Meine Favoriten" : "My favourites"))
-       : all_ ? (german_ ? "Alle Skylander" : "Every Skylander") : (german_ ? "Meine Skylander" : "My Skylanders"));
-  // Whose figures they are (profiles.h).
-  const std::string whose = (german_ ? "Profil " : "Profile ") + ActiveProfile().name;
-  Text(dl, regular_, 20 * u, {width - 48 * u - TextWidth(regular_, 20 * u, whose), 44 * u}, kDim, whose);
+  if (editing_) {
+    if (!edit_page_.Draw(width, height, u)) CloseEdit();
+    ImGui::End();
+    return;
+  }
   if (tree_) {
     DrawTree(width, height, u);
     ImGui::End();
@@ -792,6 +1398,17 @@ void FiguresScreen::Draw(float width, float height) {
     ImGui::End();
     return;
   }
+  if (grouping_) {
+    DrawGroups(width, height, u);
+    ImGui::End();
+    return;
+  }
+  // L3 / G: whole groups marked in one go (#297).
+  if (marks_enabled_ && (ImGui::IsKeyPressed(ImGuiKey_GamepadL3, false) || ImGui::IsKeyPressed(ImGuiKey_G, false))) {
+    OpenGroups();
+    ImGui::End();
+    return;
+  }
   // Back / R: the Rangliste of the profile's figures (#13).
   if (ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false) || ImGui::IsKeyPressed(ImGuiKey_R, false)) {
     board_ = true;
@@ -807,10 +1424,12 @@ void FiguresScreen::Draw(float width, float height) {
   if (pressed(ImGuiKey_GamepadL1) || pressed(ImGuiKey_Q)) {
     tab_ = tab_list[size_t((tab_at + tabs - 1) % tabs)];
     selected_ = 0;
+    versions_of_.clear();
   }
   if (pressed(ImGuiKey_GamepadR1) || pressed(ImGuiKey_E)) {
     tab_ = tab_list[size_t((tab_at + 1) % tabs)];
     selected_ = 0;
+    versions_of_.clear();
   }
   if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false) || ImGui::IsKeyPressed(ImGuiKey_X, false) ||
       ImGui::IsKeyPressed(ImGuiKey_A, false)) {
@@ -818,223 +1437,289 @@ void FiguresScreen::Draw(float width, float height) {
     selected_ = 0;
   }
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
-    open_ = false;
+    if (versions_of_.empty()) {
+      open_ = false;
+    } else {
+      CloseVersions();
+    }
   }
 
-  // Tabs: every game, the favourites, each game, the magic items.
-  const float left = 48 * u, top = 120 * u;
-  float tx = left;
-  std::vector<std::string> names, counts;
+  // The tabs, plain words: every game, the favourites, each game, the magic items.
+  const float left = 48 * u, right = width - 48 * u, bottom = PageBottom(height, u);
+  std::vector<PageTab> words;
   for (int i = 0; i < tabs; ++i) {
     const int kind = tab_list[size_t(i)];
-    names.push_back(kind == kTabEvery        ? (german_ ? "Alle Spiele" : "Every game")
-                    : kind == kTabFavourites ? (german_ ? "Favoriten" : "Favourites")
-                    : kind == kTabItems      ? (german_ ? "Magische Objekte" : "Magic items")
-                                             : std::string(kGames[kind]));
+    PageTab word{kind == kTabEvery        ? (german_ ? "Alle Spiele" : "Every game")
+                 : kind == kTabFavourites ? (german_ ? "Favoriten" : "Favourites")
+                                          : std::string(kGames[kind]),
+                 {},
+                 kind >= 0 ? kind : kEveryGame};
     // The collection progress (#43, a launcher setting): how many of the tab's figures are owned.
     if (progress_) {
-      const bool items_tab = kind == kTabItems;
       int have = 0, total = 0;
       for (const Figure& f : catalog_) {
-        const bool item = f.category == "Items";
-        if (items_tab ? !item : item || (kind >= 0 && f.game != kGames[kind])) continue;
+        // The one-off toys known by a file's name are listed only where such a file is: no part of a total.
+        if (f.twin && std::any_of(sp::FileNameTwins().begin(), sp::FileNameTwins().end(),
+                                  [&](const sp::SkylanderInfo& t) { return &t == f.twin; })) {
+          continue;
+        }
+        if (f.another) continue;
+        if (kind >= 0 && f.game != kGames[kind]) continue;
         if (kind == kTabFavourites && !IsFavourite(f)) continue;
         ++total;
         have += f.owned ? 1 : 0;
       }
-      counts.push_back(std::to_string(have) + "/" + std::to_string(total));
+      word.count = std::to_string(have) + "/" + std::to_string(total);
     }
+    words.push_back(std::move(word));
   }
-  // Narrower when the counts don't fit next to the names.
-  float tab_size = 19 * u;
-  auto tab_width = [&](int i) {
-    return TextWidth(bold_, tab_size, names[i]) + 30 * u +
-           (counts.empty() ? 0.0f : TextWidth(regular_, tab_size * 0.85f, counts[i]) + 8 * u);
-  };
-  float all_tabs = 0;
-  for (int i = 0; i < tabs; ++i) all_tabs += tab_width(i) + 10 * u;
-  if (all_tabs > width - 2 * left) tab_size *= std::max(0.6f, (width - 2 * left) / all_tabs);
-  for (int i = 0; i < tabs; ++i) {
-    const float w = tab_width(i);
-    const ImVec2 a{tx, top}, b{tx + w, top + 40 * u};
-    if (io.MousePos.x >= a.x && io.MousePos.x < b.x && io.MousePos.y >= a.y && io.MousePos.y < b.y &&
-        Pressed()) {
-      tab_ = tab_list[size_t(i)];
-      selected_ = 0;
-    }
-    const bool on = tab_list[size_t(i)] == tab_;
-    dl->AddRectFilled(a, b, on ? kGold : Rgba(40, 50, 100, 230), 20 * u);
-    const float ty = top + 20 * u - tab_size * 0.58f;
-    Text(dl, bold_, tab_size, {tx + 15 * u, ty}, on ? Rgba(60, 35, 0) : kWhite, names[i]);
-    if (!counts.empty()) {
-      Text(dl, regular_, tab_size * 0.85f, {tx + 23 * u + TextWidth(bold_, tab_size, names[i]), ty + tab_size * 0.1f},
-           on ? Rgba(110, 75, 10) : Rgba(170, 180, 215), counts[i]);
-    }
-    tx += w + 10 * u;
+  if (const int clicked = DrawPageTabs(dl, bold_, {left, 26 * u}, right - left, 21 * u, words, int(std::find(tab_list.begin(), tab_list.end(), tab_) - tab_list.begin()), "LB", "RB");
+      clicked >= 0) {
+    tab_ = tab_list[size_t(clicked)];
+    selected_ = 0;
+    versions_of_.clear();
   }
 
-  // The element chips under the tabs: "every element", then the tab's elements in their colours.
-  // LT / RT (Page Up / Down) or a click; a chosen element stays when the game changes, if it has it.
-  const std::vector<int> elements = Elements();
-  if (std::find(elements.begin(), elements.end(), element_) == elements.end()) element_ = 0;
-  if (!elements.empty()) {
-    std::vector<int> chips = {0};
-    chips.insert(chips.end(), elements.begin(), elements.end());
-    const int at = int(std::find(chips.begin(), chips.end(), element_) - chips.begin());
-    const int count = int(chips.size());
-    if (pressed(ImGuiKey_GamepadL2) || pressed(ImGuiKey_PageUp)) {
-      element_ = chips[(at + count - 1) % count];
+  // What the columns show: the Skylanders, or the tab's traps, vehicles or creation crystals (LT / RT, a click).
+  const std::vector<int> kinds = Kinds();
+  if (!kinds.empty() && std::find(kinds.begin(), kinds.end(), kind_) == kinds.end()) kind_ = kinds.front();
+  if (kinds.size() > 1) {
+    const int count = int(kinds.size());
+    int at = int(std::find(kinds.begin(), kinds.end(), kind_) - kinds.begin());
+    const int before = at;
+    if (pressed(ImGuiKey_GamepadL2) || pressed(ImGuiKey_PageUp)) at = (at + count - 1) % count;
+    if (pressed(ImGuiKey_GamepadR2) || pressed(ImGuiKey_PageDown)) at = (at + 1) % count;
+    std::vector<PageTab> names;
+    for (const int k : kinds) {
+      names.push_back({k == kKindTraps      ? (german_ ? "Fallen" : "Traps")
+                       : k == kKindVehicles ? (german_ ? "Fahrzeuge" : "Vehicles")
+                       : k == kKindCrystals ? (german_ ? "Kristalle" : "Crystals")
+                       : k == kKindItems    ? (german_ ? "Magische Objekte" : "Magic items")
+                                            : "Skylanders",
+                       {}});
+    }
+    if (german_ && kinds.front() == 0) names.front().name = "Skylander";
+    if (const int clicked = DrawPageTabs(dl, bold_, {left, 66 * u}, right - left, 17 * u, names, at, "LT", "RT");
+        clicked >= 0) {
+      at = clicked;
+    }
+    if (at != before) {
       selected_ = 0;
+      versions_of_.clear();
     }
-    if (pressed(ImGuiKey_GamepadR2) || pressed(ImGuiKey_PageDown)) {
-      element_ = chips[(at + 1) % count];
-      selected_ = 0;
-    }
-    float cx = left;
-    const float chip_top = top + 50 * u, chip_size = 16 * u;
-    for (const int e : chips) {
-      const sp::Element el = e > 0 ? sp::Element(e) : sp::Element::kNone;
-      const std::string name = e == 0               ? (german_ ? "Alle" : "All")
-                               : e == kKindTraps    ? (german_ ? "Fallen" : "Traps")
-                               : e == kKindVehicles ? (german_ ? "Fahrzeuge" : "Vehicles")
-                               : e == kKindCrystals ? (german_ ? "Kristalle" : "Crystals")
-                               : german_            ? std::string(ElementDe(el))
-                                                    : std::string(sp::ElementName(el));
-      const float w = TextWidth(bold_, chip_size, name) + (e > 0 ? 36 : 24) * u;
-      const ImVec2 a{cx, chip_top}, b{cx + w, chip_top + 30 * u};
-      if (io.MousePos.x >= a.x && io.MousePos.x < b.x && io.MousePos.y >= a.y && io.MousePos.y < b.y &&
-          Pressed()) {
-        element_ = e;
-        selected_ = 0;
-      }
-      const bool on = e == element_;
-      dl->AddRectFilled(a, b, on ? kGold : Rgba(30, 38, 85, 230), 15 * u);
-      float label_x = cx + 12 * u;
-      if (e > 0) {
-        // The game's own element symbol, else a dot in the element's colour.
-        const auto symbol = element_pictures_.find(e);
-        const ImTextureID texture = symbol != element_pictures_.end() ? LoadTexture(symbol->second) : ImTextureID{};
-        if (texture) {
-          dl->AddImage(texture, {cx + 5 * u, chip_top + 3 * u}, {cx + 29 * u, chip_top + 27 * u});
-        } else {
-          dl->AddCircleFilled({cx + 17 * u, chip_top + 15 * u}, 7 * u, ElementColor(el), 20);
-        }
-        label_x = cx + 30 * u;
-      }
-      Text(dl, bold_, chip_size, {label_x, chip_top + 6 * u}, on ? Rgba(60, 35, 0) : Rgba(210, 215, 235), name);
-      cx += w + 8 * u;
-    }
+    kind_ = kinds[size_t(at)];
   }
 
-  const std::vector<const Figure*> shown = Shown();
+  // The last version deleted or no longer in this list: back to the cards.
+  if (!versions_of_.empty() && Shown().empty()) CloseVersions();
+  const std::vector<const Figure*> shown = Shown(), every = Shown(false);
   const int n = int(shown.size());
-  const float grid_top = top + (elements.empty() ? 60 : 94) * u, bottom = height - 80 * u;
-  const float panel_w = std::min(380 * u, width * 0.3f);
-  const float grid_w = width - 2 * left - panel_w - 24 * u;
-  const float tile_min_w = 240 * u, tile_h = 96 * u, gap = 12 * u;
-  const int cols = std::max(1, int((grid_w + gap) / (tile_min_w + gap)));
-  // The tiles share the grid's whole width: two of 240 left a wide empty strip before the panel on a 16:9 handheld.
-  const float tile_w = std::max(tile_min_w, (grid_w - (cols - 1) * gap) / cols);
-  const int rows_visible = std::max(1, int((bottom - grid_top + gap) / (tile_h + gap)));
+  const float panel_w = std::min(372 * u, width * 0.31f), px = right - panel_w;
+  const float top = (kinds.size() > 1 ? 100 : 72) * u, count_y = bottom - 22 * u;
+  const float grid_w = px - left - 40 * u;
+
+  // Where each figure stands: a column per element (its symbol above it), or rows from left to right for the favourites
+  // and the magic items, which show their names.
+  const bool by_element = !kinds.empty() && kind_ != kKindItems && versions_of_.empty();
+  struct Column {
+    sp::Element element = sp::Element::kNone;
+    std::vector<int> figures;
+  };
+  std::vector<Column> columns;
+  if (by_element) {
+    for (int e = int(sp::Element::kNone); e <= int(sp::Element::kKaos); ++e) {
+      Column column{sp::Element(e), {}};
+      for (int i = 0; i < n; ++i) {
+        if (int(shown[size_t(i)]->element) == e) column.figures.push_back(i);
+      }
+      if (!column.figures.empty()) columns.push_back(std::move(column));
+    }
+    // Those without an element come last.
+    if (columns.size() > 1 && columns.front().element == sp::Element::kNone) {
+      std::rotate(columns.begin(), columns.begin() + 1, columns.end());
+    }
+  } else {
+    columns.resize(size_t(std::max(1, int(grid_w / (112 * u)))));
+    for (int i = 0; i < n; ++i) columns[size_t(i) % columns.size()].figures.push_back(i);
+  }
+  const int cols = std::max(1, int(columns.size()));
+  int rows = 0;
+  for (const Column& column : columns) rows = std::max(rows, int(column.figures.size()));
+  // Few columns stay as close together as many.
+  const float step = by_element ? std::min(grid_w / float(cols), 92 * u) : grid_w / float(cols);
+  const float r = std::min(step * 0.40f, 35 * u);
+  const float row_h = by_element ? r * 2.62f : r * 2.0f + 46 * u;
+  const float symbols_y = top + 22 * u;
+  const float grid_top = by_element ? top + 48 * u : versions_of_.empty() ? top + 8 * u : top + 56 * u;
+  if (!versions_of_.empty() && n) {
+    Text(dl, bold_, 24 * u, {left + 6 * u, top + 6 * u}, kGold,
+         Fit(bold_, 24 * u, versions_of_ + (german_ ? ": Versionen" : ": versions"), grid_w));
+  }
+  const int visible = std::max(1, int((count_y - 6 * u - grid_top) / row_h));
+
+  selected_ = std::clamp(selected_, 0, std::max(0, n - 1));
+  int col = 0, row = 0;
+  const auto locate = [&] {
+    for (int c = 0; c < cols && n; ++c) {
+      const std::vector<int>& list = columns[size_t(c)].figures;
+      const auto it = std::find(list.begin(), list.end(), selected_);
+      if (it != list.end()) {
+        col = c;
+        row = int(it - list.begin());
+      }
+    }
+  };
+  locate();
   if (n) {
+    const auto choose = [&](int c, int to) {
+      c = std::clamp(c, 0, cols - 1);
+      const std::vector<int>& list = columns[size_t(c)].figures;
+      if (!list.empty()) selected_ = list[size_t(std::clamp(to, 0, int(list.size()) - 1))];
+      locate();
+    };
     if (pressed(ImGuiKey_LeftArrow) || pressed(ImGuiKey_GamepadDpadLeft) || pressed(ImGuiKey_GamepadLStickLeft)) {
-      selected_ = std::max(0, selected_ - 1);
+      if (by_element) choose(col - 1, row); else selected_ = std::max(0, selected_ - 1);
+      locate();
     }
     if (pressed(ImGuiKey_RightArrow) || pressed(ImGuiKey_GamepadDpadRight) || pressed(ImGuiKey_GamepadLStickRight)) {
-      selected_ = std::min(n - 1, selected_ + 1);
+      if (by_element) choose(col + 1, row); else selected_ = std::min(n - 1, selected_ + 1);
+      locate();
     }
     if (pressed(ImGuiKey_UpArrow) || pressed(ImGuiKey_GamepadDpadUp) || pressed(ImGuiKey_GamepadLStickUp)) {
-      selected_ = std::max(0, selected_ - cols);
+      choose(col, row - 1);
     }
     if (pressed(ImGuiKey_DownArrow) || pressed(ImGuiKey_GamepadDpadDown) || pressed(ImGuiKey_GamepadLStickDown)) {
-      selected_ = std::min(n - 1, selected_ + cols);
+      // The last row of the plain rows may be shorter: its last figure then.
+      if (!by_element && row + 1 >= int(columns[size_t(col)].figures.size())) selected_ = row + 1 < rows ? n - 1 : selected_;
+      else choose(col, row + 1);
+      locate();
     }
-    if (io.MouseWheel != 0) selected_ = std::clamp(selected_ - int(io.MouseWheel) * cols, 0, n - 1);
-    // Home / End: the first and the last tile (LT / RT are the element chips now).
-    if (pressed(ImGuiKey_Home)) selected_ = 0;
-    if (pressed(ImGuiKey_End)) selected_ = n - 1;
+    if (io.MouseWheel != 0) choose(col, row - int(io.MouseWheel));
+    // Home / End: the first and the last of the column.
+    if (pressed(ImGuiKey_Home)) choose(col, 0);
+    if (pressed(ImGuiKey_End)) choose(col, rows);
   }
-  selected_ = std::clamp(selected_, 0, std::max(0, n - 1));
-  // The rows shown follow the chosen tile only when it leaves them (worked out from the chosen row
-  // alone, they jumped under a mouse resting on an upper row: another tile under it, chosen, the
+  // The rows shown follow the chosen figure only when it leaves them (worked out from the chosen row
+  // alone, they jumped under a mouse resting on an upper row: another one under it, chosen, the
   // rows moved again).
-  const int selected_row = selected_ / cols;
-  if (selected_row < grid_scroll_) grid_scroll_ = selected_row;
-  if (selected_row >= grid_scroll_ + rows_visible) grid_scroll_ = selected_row - rows_visible + 1;
-  grid_scroll_ = std::clamp(grid_scroll_, 0, std::max(0, (n + cols - 1) / cols - rows_visible));
-  const int first_row = grid_scroll_;
+  if (row < grid_scroll_) grid_scroll_ = row;
+  if (row >= grid_scroll_ + visible) grid_scroll_ = row - visible + 1;
+  grid_scroll_ = std::clamp(grid_scroll_, 0, std::max(0, rows - visible));
   if (!n) {
     Text(dl, regular_, 22 * u, {left, grid_top + 10 * u}, kDim,
          tab_ == kTabFavourites && !all_
-             ? (german_ ? "Von deinen Favoriten ist keine Figur da (X: alle Skylander)."
-                        : "None of your favourites is among your figures (X: every Skylander).")
+             ? (german_ ? "Von deinen Favoriten ist keine Figur da (" + ButtonText("X", true, "A") + ": alle Skylander)."
+                        : "None of your favourites is among your figures (" + ButtonText("X", false, "A") + ": every Skylander).")
          : all_ ? (german_ ? "Keine Skylander." : "No Skylanders.")
               : (german_ ? "Hier sind noch keine Figuren (Ordner Dokumente\\Skylanders\\Figures)."
                          : "No figures here yet (folder Documents\\Skylanders\\Figures)."),
          grid_w);
   }
-  for (int i = first_row * cols; i < std::min(n, (first_row + rows_visible) * cols); ++i) {
-    const Figure& f = *shown[i];
-    const int row = i / cols - first_row, col = i % cols;
-    const ImVec2 a{left + col * (tile_w + gap), grid_top + row * (tile_h + gap)};
-    const ImVec2 b{a.x + tile_w, a.y + tile_h};
-    if (io.MousePos.x >= a.x && io.MousePos.x < b.x && io.MousePos.y >= a.y && io.MousePos.y < b.y &&
-        (io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
-      selected_ = i;
+  const auto middle = [&](int c) { return left + step * (float(c) + 0.5f); };
+  // The chosen column: a light band in its element's colour, the element's symbol at its top.
+  if (n && by_element) {
+    const ImU32 ec = ElementColor(columns[size_t(col)].element);
+    dl->AddRectFilled({middle(col) - step * 0.47f, top - 6 * u},
+                      {middle(col) + step * 0.47f, grid_top + float(visible) * row_h + 2 * u},
+                      (ec & 0x00FFFFFF) | (ImU32(92) << 24), step * 0.47f);
+    for (int c = 0; c < cols; ++c) {
+      const sp::Element el = columns[size_t(c)].element;
+      const ImVec2 at{middle(c), symbols_y};
+      const float s = std::min(step * 0.26f, 18 * u);
+      dl->AddCircleFilled(at, s * 1.25f, Rgba(8, 14, 36, c == col ? 150 : 110), 32);
+      const auto symbol = element_pictures_.find(int(el));
+      if (const ImTextureID texture = symbol != element_pictures_.end() ? LoadTexture(symbol->second) : ImTextureID{}) {
+        dl->AddImage(texture, {at.x - s, at.y - s}, {at.x + s, at.y + s});
+      } else if (el == sp::Element::kNone) {
+        DrawPortalEmblem(dl, at, s * 0.9f, kDim, Rgba(20, 28, 60));
+      } else if (el == sp::Element::kKaos) {
+        DrawKaosMark(dl, at, s);
+      } else {
+        dl->AddCircleFilled(at, s * 0.62f, ElementColor(el), 24);
+      }
     }
-    const bool chosen = i == selected_;
-    // Not owned: faint; owned but never played: slightly greyed (#15).
-    const bool fresh = f.owned && !f.played();
-    const int alpha = !f.owned ? 110 : fresh ? 170 : 255;
-    dl->AddRectFilled(a, b, chosen ? Rgba(60, 70, 140, 240) : Rgba(24, 30, 70, f.owned ? 235 : 150), 16 * u);
-    // The figure's element, lightly: its colour fading in from the card's left edge.
-    if (f.element != sp::Element::kNone) {
-      const ImU32 ec = ElementColor(f.element);
-      const int ea = f.owned ? (chosen ? 120 : 90) : 45;
-      const ImU32 strong = (ec & 0x00FFFFFF) | (ImU32(ea) << 24), clear = ec & 0x00FFFFFF;
-      dl->AddRectFilledMultiColor({a.x + 8 * u, a.y + 2 * u}, {a.x + tile_w * 0.62f, b.y - 2 * u}, strong, clear, clear,
-                                  strong);
-      LeftStripe(dl, a, b, 8 * u, 16 * u, (ec & 0x00FFFFFF) | (ImU32(f.owned ? 230 : 110) << 24));
+  }
+  for (int c = 0; c < cols; ++c) {
+    const std::vector<int>& list = columns[size_t(c)].figures;
+    for (int k = grid_scroll_; k < std::min(int(list.size()), grid_scroll_ + visible); ++k) {
+      const int i = list[size_t(k)];
+      const Figure& f = *shown[size_t(i)];
+      const ImVec2 at{middle(c), grid_top + float(k - grid_scroll_) * row_h + r + 6 * u};
+      if (std::abs(io.MousePos.x - at.x) < step * 0.5f && io.MousePos.y >= at.y - r - 4 * u &&
+          io.MousePos.y < at.y - r - 4 * u + row_h &&
+          (io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
+        selected_ = i;
+      }
+      const bool chosen = i == selected_;
+      // Not owned: faint; owned but never played: slightly greyed (#15).
+      const bool fresh = f.owned && !f.played();
+      const int alpha = f.owned ? 255 : 95;
+      const float size = chosen ? r * 1.08f : r;
+      if (chosen) {
+        dl->AddCircleFilled(at, size + 7 * u, Rgba(255, 204, 64, 60), 64);
+        dl->AddCircleFilled(at, size + 3.5f * u, kGold, 64);
+        dl->AddCircleFilled(at, size + 0.5f * u, Rgba(14, 20, 48), 64);
+      }
+      DrawFace(dl, at, size, f, fresh ? 175 : 255, alpha);
+      // A favourite: the star at the portrait's top left; its Soul Gem found in one of the saves: the gem at the
+      // bottom right.
+      if (IsFavourite(f)) DrawFavouriteStar(dl, {at.x - r * 0.72f, at.y - r * 0.72f}, r * 0.27f, 1.5f * u);
+      // What is special about the toy (a Giant, a Swapper ...), at the bottom left, as in the games' portal menu.
+      // Imaginators' own figures show their battle class there instead, once the game has left its symbols; they come
+      // cut out round, so the Senseis' ring fits them.
+      const sp::BattleClass* battle_class = ClassOf(f);
+      const auto class_art = battle_class ? class_pictures_.find(battle_class->number) : class_pictures_.end();
+      const ImTextureID class_symbol = class_art == class_pictures_.end() ? ImTextureID{} : LoadTexture(class_art->second);
+      if (class_symbol) {
+        skylanders::menu_draw::DrawToyKindMark(dl, {at.x - r * 0.72f, at.y + r * 0.72f}, r * 0.31f, sp::ToyKind::kSensei,
+                                               f.owned ? 255 : 170, class_symbol);
+      } else if (const sp::SkylanderInfo* info = sp::FindSkylander(f.id, f.variant); info && !f.character.empty()) {
+        const sp::ToyKind kind = sp::ToyKindOf(*info);
+        const auto art = kind_pictures_.find(skylanders::menu_draw::ToyKindKey(kind));
+        skylanders::menu_draw::DrawToyKindMark(dl, {at.x - r * 0.72f, at.y + r * 0.72f}, r * 0.31f, kind, f.owned ? 255 : 170,
+                                               art == kind_pictures_.end() ? ImTextureID{} : LoadTexture(art->second));
+      }
+      if (GemFound(f)) DrawSoulGem(dl, {at.x + r * 0.74f, at.y + r * 0.70f}, r * 0.27f, f.owned ? 255 : 170);
+      // How many versions of it there are behind the card, at the top right.
+      if (const int versions = versions_of_.empty() ? VersionsOf(f, every) : 1; versions > 1) {
+        const std::string text = "x" + std::to_string(versions);
+        const float ts = std::max(11 * u, r * 0.40f), tw = TextWidth(bold_, ts, text), th = ts * 1.24f;
+        const ImVec2 mid{at.x + r * 0.76f, at.y - r * 0.74f};
+        dl->AddRectFilled({mid.x - tw * 0.5f - 5 * u, mid.y - th * 0.5f}, {mid.x + tw * 0.5f + 5 * u, mid.y + th * 0.5f},
+                          Rgba(8, 14, 38, 235), th * 0.5f);
+        dl->AddRect({mid.x - tw * 0.5f - 5 * u, mid.y - th * 0.5f}, {mid.x + tw * 0.5f + 5 * u, mid.y + th * 0.5f},
+                    Rgba(120, 150, 215, 200), th * 0.5f, 0, 1.2f * u);
+        Text(dl, bold_, ts, {mid.x - tw * 0.5f, mid.y - ts * 0.62f}, kWhite, text);
+      }
+      if (!by_element) {
+        const float ts = 15 * u;
+        // A name that is too long goes on in a second line, from the last space that fits.
+        const std::string label = f.chests > 1 ? f.name + " x" + std::to_string(f.chests) : f.name;
+        std::string first = label, second;
+        while (TextWidth(bold_, ts, first) > step - 8 * u) {
+          const size_t space = first.rfind(' ');
+          if (space == std::string::npos || space == 0) break;
+          first.resize(space);
+          second = label.substr(space + 1);
+        }
+        float line = at.y + r + 9 * u;
+        for (const std::string& part : {first, second}) {
+          if (part.empty()) continue;
+          const std::string name = Fit(bold_, ts, part, step - 8 * u);
+          Text(dl, bold_, ts, {at.x - TextWidth(bold_, ts, name) * 0.5f, line},
+               chosen ? kGold : Rgba(235, 238, 250, f.owned ? 255 : 150), name);
+          line += 17 * u;
+        }
+      }
     }
-    if (chosen) dl->AddRect(a, b, kGold, 16 * u, 0, 3 * u);
-    // The game's picture of the figure, else the element as a coloured disc with the first letter.
-    const ImVec2 c{a.x + 40 * u, a.y + tile_h * 0.5f};
-    const fs::path* picture = Picture(f);
-    const ImTextureID texture = picture ? LoadTexture(*picture) : ImTextureID{};
-    if (texture) {
-      const float r = 32 * u;
-      const int grey = fresh ? 175 : 255;
-      dl->AddImageRounded(texture, {c.x - r, c.y - r}, {c.x + r, c.y + r}, {0, 0}, {1, 1},
-                          Rgba(grey, grey, grey, alpha), 10 * u);
-    } else {
-      const ImU32 ec = ElementColor(f.element);
-      dl->AddCircleFilled(c, 26 * u, (ec & 0x00FFFFFF) | (ImU32(alpha) << 24), 32);
-      const std::string initial = f.name.substr(0, 1);
-      Text(dl, bold_, 24 * u, {c.x - TextWidth(bold_, 24 * u, initial) * 0.5f, c.y - 15 * u},
-           Rgba(255, 255, 255, alpha), initial);
-    }
-    // A favourite: the star on the picture's top-left corner, as on the portal menu's cards.
-    if (IsFavourite(f)) DrawFavouriteStar(dl, {c.x - 26 * u, c.y - 26 * u}, 10 * u, 1.5f * u);
-    const float tx0 = a.x + 82 * u, tw = tile_w - 90 * u;
-    Text(dl, bold_, 19 * u, {tx0, a.y + 12 * u}, Rgba(255, 255, 255, alpha), Fit(bold_, 19 * u, f.name, tw));
-    Text(dl, regular_, 15 * u, {tx0, a.y + 38 * u}, Rgba(180, 190, 215, alpha),
-         Fit(regular_, 15 * u, Category(f.category, german_), tw));
-    std::string line;
-    if (fresh && !f.marked) {
-      line = german_ ? "noch nie gespielt" : "never played";
-    } else if (f.stats) {
-      char text[64];
-      std::snprintf(text, sizeof(text), german_ ? "Stufe %u  \xC2\xB7  %u Gold" : "Level %u  \xC2\xB7  %u gold",
-                    unsigned(f.stats->level), unsigned(f.stats->gold));
-      line = text;
-    } else if (!f.owned) {
-      line = german_ ? "nicht dabei" : "not owned";
-    } else if (f.marked) {
-      line = german_ ? "hab ich (ohne Datei)" : "I own it (no file)";
-    } else {
-      line = german_ ? "noch nicht gespielt" : "not played yet";
-    }
-    Text(dl, regular_, 15 * u, {tx0, a.y + 62 * u}, f.stats && !fresh ? kGold : Rgba(150, 160, 190, alpha), line);
+  }
+  // How far down the rows are, when not all of them fit.
+  if (rows > visible) {
+    const float x = left + step * float(cols) + 10 * u, y0 = grid_top + 2 * u, y1 = grid_top + float(visible) * row_h - 4 * u;
+    const float h = (y1 - y0) * float(visible) / float(rows);
+    const float y = y0 + (y1 - y0 - h) * float(grid_scroll_) / float(rows - visible);
+    dl->AddRectFilled({x, y0}, {x + 4 * u, y1}, Rgba(120, 136, 184, 60), 2 * u);
+    dl->AddRectFilled({x, y}, {x + 4 * u, y + h}, Rgba(150, 162, 198), 2 * u);
   }
 
   // R3 / F: the chosen figure's character a favourite, or no longer one (#93; R3 / F as in the
@@ -1053,8 +1738,9 @@ void FiguresScreen::Draw(float width, float height) {
     }
     if (copy_targets_.empty()) {
       message_ = german_ ? "Es gibt kein anderes Profil (Profile: Back im Startbildschirm)."
-                         : "There is no other profile (Profiles: Back on the start screen).";
+                         : "There is no other profile yet. Make one under Profiles (Back on the start screen).";
       message_until_ = ImGui::GetTime() + 5.0;
+      message_kind_ = NoticeKind::kInfo;
     } else {
       copy_figure_ = *shown[selected_];
       copy_target_ = 0;
@@ -1065,26 +1751,45 @@ void FiguresScreen::Draw(float width, float height) {
   if (n && !shown[selected_]->file.empty() &&
       (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false) || ImGui::IsKeyPressed(ImGuiKey_Delete, false))) {
     if (game_running_) {
-      message_ = german_ ? "Erst das Spiel beenden: Es k\xC3\xB6nnte die Figur noch schreiben."
+      message_ = german_ ? "Erst das Spiel beenden: Es k\xC3\xB6nnte die Figur noch speichern."
                          : "Close the game first: it could still write this figure.";
       message_until_ = ImGui::GetTime() + 5.0;
+      message_kind_ = NoticeKind::kInfo;
     } else {
       manage_figure_ = *shown[selected_];
       manage_choice_ = 0;
       managing_ = true;
     }
   }
-  // Y / C on a figure without a file: "I own it", or not any more. The lists are read again, so
-  // nothing of this frame's is used after it.
-  if (n && marks_enabled_ && shown[selected_]->file.empty() &&
+  // Y / C on a figure without a file: "I own it", or not any more (not a chase figure: its mark would be its
+  // base's). The lists are read again, so nothing of this frame's is used after it.
+  if (n && marks_enabled_ && shown[selected_]->file.empty() && !shown[selected_]->twin &&
       (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false) || ImGui::IsKeyPressed(ImGuiKey_Y, false) ||
        ImGui::IsKeyPressed(ImGuiKey_C, false))) {
     ToggleMark(*shown[selected_]);
     ImGui::End();
     return;
   }
-  // A / Enter (or a click on the chosen tile): the figure's upgrade tree, if a game left one.
-  if (n && shown[selected_]->stats &&
+  // A / Enter (or a double click) on a card with several versions: them; else the figure's upgrade tree, if a game left one.
+  if (n && versions_of_.empty() && VersionsOf(*shown[selected_], every) > 1) {
+    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+        ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+      const Figure* chosen = shown[selected_];
+      versions_of_ = chosen->character;
+      grid_scroll_ = 0;
+      const std::vector<const Figure*> versions = Shown();
+      selected_ = int(std::find(versions.begin(), versions.end(), chosen) - versions.begin());
+      ImGui::End();
+      return;
+    }
+  } else if (n && CanEdit(*shown[selected_]) && !(shown[selected_]->stats && TreeOf(*shown[selected_])) &&
+             (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+              ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))) {
+    // Never played, or no game has left its upgrades yet: straight to the Edit page.
+    OpenEdit(*shown[selected_]);
+    ImGui::End();
+    return;
+  } else if (n && shown[selected_]->stats &&
       (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
        (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)))) {
     if (TreeOf(*shown[selected_])) {
@@ -1093,56 +1798,77 @@ void FiguresScreen::Draw(float width, float height) {
       tree_index_ = 0;
     } else {
       // Say why nothing opens: the games leave a figure's tree once they have shown it.
-      message_ = german_ ? "Noch kein Upgrade-Baum: Das Spiel legt ihn ab, wenn die Figur einmal darin war."
-                         : "No upgrade tree yet: the game leaves it once the figure has been in it.";
+      message_ = german_ ? "Noch keine Verbesserungen da: Das Spiel legt sie ab, wenn die Figur einmal darin war."
+                         : "No upgrade tree yet: it appears once the figure has been in the game.";
       message_until_ = ImGui::GetTime() + 5.0;
+      message_kind_ = NoticeKind::kInfo;
     }
   }
-  // The chosen figure's details.
-  const float px = width - left - panel_w;
-  dl->AddRectFilled({px, grid_top}, {px + panel_w, bottom}, kPanel, 18 * u);
-  dl->AddRect({px, grid_top}, {px + panel_w, bottom}, kEdge, 18 * u, 0, 2 * u);
+  // The chosen figure at the right: standing in the stone portal, what the library knows of it below.
   if (n) {
-    const Figure& f = *shown[selected_];
-    float y = grid_top + 18 * u;
-    const float x = px + 20 * u, w = panel_w - 40 * u;
-    // The picture at the top right; the lines next to it stop short of it, and what follows starts
-    // below it (the "not played yet" note ran into it, the owner, 2026-10-25).
-    float beside = w, below = y;
-    if (const fs::path* picture = Picture(f)) {
-      if (const ImTextureID texture = LoadTexture(*picture)) {
-        const float side = 120 * u;
-        dl->AddImageRounded(texture, {px + panel_w - 20 * u - side, y}, {px + panel_w - 20 * u, y + side}, {0, 0},
-                            {1, 1}, Rgba(255, 255, 255, f.owned ? 255 : 120), 16 * u);
-        beside = w - 130 * u;
-        below = y + side + 16 * u;
-      }
-    }
-    Text(dl, bold_, 26 * u, {x, y}, kWhite, f.name, w - 130 * u);
-    y += 38 * u;
-    std::string sub = f.game;
-    const std::string element = german_ ? std::string(ElementDe(f.element)) : std::string(sp::ElementName(f.element));
-    if (!element.empty()) sub += (sub.empty() ? "" : "  \xC2\xB7  ") + element;
-    // The element's symbol in front, when a game left one.
-    float sub_x = x;
-    if (const auto symbol = element_pictures_.find(int(f.element)); symbol != element_pictures_.end()) {
+    const Figure& f = *shown[size_t(std::clamp(selected_, 0, n - 1))];
+    const float x = px, w = panel_w, cx = px + panel_w * 0.5f;
+    const float pr = std::min({142 * u, panel_w * 0.45f, (bottom - 70 * u) * 0.235f});
+    const ImVec2 portal{cx, 58 * u + pr * 1.32f};
+    const ImVec4 ec = ImGui::ColorConvertU32ToFloat4(ElementColor(f.element));
+    const bool item = f.category == "Items";
+    const auto pale = [](float v) { return 0.35f + 0.65f * v; };
+    const ImU32 light =
+        item ? Rgba(168, 226, 255) : ImGui::ColorConvertFloat4ToU32({pale(ec.x), pale(ec.y), pale(ec.z), 1});
+    skylanders::menu_draw::DrawStonePortal(dl, portal, pr, light, false, f.element);
+    const float big = pr * 0.615f;
+    const ImVec2 face{cx, portal.y + pr * 0.05f - big};
+    for (int i = 5; i >= 1; --i) dl->AddCircleFilled(face, big + 4 * u * float(i), (light & 0x00FFFFFF) | (13u << 24), 64);
+    dl->AddCircleFilled(face, big, Rgba(14, 20, 48), 64);
+    DrawFace(dl, face, big, f, 255, f.owned ? 255 : 130);
+    skylanders::menu_draw::DrawStonePortal(dl, portal, pr, light, true, f.element);
+    float y = portal.y + pr * skylanders::menu_draw::kStonePortalBelow + 14 * u;
+    // The element's symbol in front of the name, when a game left one.
+    float name_x = x;
+    if (const auto symbol = element_pictures_.find(int(f.element)); !item && symbol != element_pictures_.end()) {
       if (const ImTextureID texture = LoadTexture(symbol->second)) {
-        dl->AddImage(texture, {x, y - 2 * u}, {x + 26 * u, y + 24 * u});
-        sub_x = x + 32 * u;
+        dl->AddImage(texture, {x, y + 2 * u}, {x + 40 * u, y + 42 * u});
+        name_x = x + 50 * u;
       }
+    } else if (!item && f.element == sp::Element::kKaos) {
+      DrawKaosMark(dl, {x + 20 * u, y + 22 * u}, 20 * u);
+      name_x = x + 50 * u;
     }
-    // One line, cut with "..." in a narrow panel: wrapped, its second line ran into the next one.
-    Text(dl, regular_, 18 * u, {sub_x, y}, kDim, Fit(regular_, 18 * u, sub, beside - (sub_x - x)));
-    y += 28 * u;
-    // The badge only when it says more than the group ("Fallen-Meister  ·  Fallen-Meister",
-    // "Fahrzeuge  ·  Fahrzeug" said it twice).
+    const float beside = x + w - name_x;
+    const float name_size =
+        std::clamp(30 * u * beside / std::max(1.0f, TextWidth(bold_, 30 * u, f.name)), 19 * u, 30 * u);
+    const std::string name = Fit(bold_, name_size, f.name, beside);
+    Text(dl, bold_, name_size, {name_x + 1.5f * u, y + (30 * u - name_size) * 0.5f + 2 * u}, Rgba(4, 8, 24, 200), name);
+    Text(dl, bold_, name_size, {name_x, y + (30 * u - name_size) * 0.5f}, kWhite, name);
+    y += 35 * u;
+    // The badge only when it says more than the group ("Trap Masters, Trap Master" said it twice).
     std::string group = Category(f.category, german_);
     if (const std::string badge = f.badge.empty() ? std::string() : Badge(f.badge, german_);
-        !badge.empty() && !group.starts_with(badge)) {
-      group += "  \xC2\xB7  " + badge;
+        !item && !badge.empty() && !group.starts_with(badge)) {
+      group += ", " + badge;
     }
-    Text(dl, regular_, 18 * u, {x, y}, kDim, Fit(regular_, 18 * u, group, beside));
-    y = std::max(y + 40 * u, below);
+    if (!f.game.empty() && group != f.game) group += (group.empty() ? "" : ", ") + f.game;  // "SuperChargers, SuperChargers"
+    if (f.chests > 1) group = std::to_string(f.chests) + (german_ ? " St\xC3\xBC" "ck, " : " of them, ") + group;
+    Text(dl, regular_, 17 * u, {name_x, y}, kDim, Fit(regular_, 17 * u, group, beside));
+    y += 32 * u;
+    // The Soul Gem of its character: found and in which game, or not found yet.
+    if (const auto it = f.character.empty() ? gems_.end() : gems_.find(f.character); it != gems_.end()) {
+      GemState best = GemState::kMissing;
+      for (const Gem& g : it->second) best = std::max(best, g.state);
+      std::string line = best == GemState::kFound   ? (german_ ? "Seelenstein gefunden" : "Soul Gem found")
+                         : best == GemState::kMaybe ? (german_ ? "Vielleicht gefunden (einer von zwei)"
+                                                               : "Maybe found (one of two)")
+                                                    : (german_ ? "Seelenstein fehlt noch" : "Soul Gem not found yet");
+      std::string where;
+      for (const Gem& g : it->second) {
+        if (g.state == best) where += (where.empty() ? "" : ", ") + g.game;
+      }
+      DrawSoulGem(dl, {x + 14 * u, y + 18 * u}, 13 * u, best == GemState::kFound ? 255 : 90);
+      Text(dl, bold_, 18 * u, {x + 40 * u, y - 2 * u}, best == GemState::kFound ? kWhite : kDim,
+           Fit(bold_, 18 * u, line, w - 40 * u));
+      Text(dl, regular_, 15 * u, {x + 40 * u, y + 20 * u}, kDim, Fit(regular_, 15 * u, where, w - 40 * u));
+      y += 52 * u;
+    }
     // A trap: the villain caught in it (skylanders-portal trap_villain.h), as Trap Team shows it.
     if (f.trap) {
       const sp::TrapVillain* villain =
@@ -1157,7 +1883,8 @@ void FiguresScreen::Draw(float width, float height) {
       Text(dl, bold_, 20 * u, {x, y}, villain ? Rgba(110, 220, 110) : kDim, line, w);
       y += 36 * u;
     }
-    if (f.stats) {
+    const bool grows = !item && KindOf(f) != kKindTraps;
+    if (f.stats && grows) {
       const sp::FigureStats& s = *f.stats;
       char text[96];
       std::snprintf(text, sizeof(text), german_ ? "Stufe %u" : "Level %u", unsigned(s.level));
@@ -1165,10 +1892,13 @@ void FiguresScreen::Draw(float width, float height) {
       y += 34 * u;
       // The XP bar to the next level.
       const float p = s.next_xp > s.level_xp ? float(s.xp - s.level_xp) / float(s.next_xp - s.level_xp) : 1.0f;
-      dl->AddRectFilled({x, y}, {x + w, y + 14 * u}, Rgba(40, 50, 100), 7 * u);
-      dl->AddRectFilled({x, y}, {x + w * std::clamp(p, 0.0f, 1.0f), y + 14 * u}, Rgba(110, 200, 255), 7 * u);
+      dl->AddRectFilled({x, y}, {x + w, y + 9 * u}, Rgba(8, 14, 36, 235), 4.5f * u);
+      if (p > 0) {
+        dl->AddRectFilled({x, y}, {x + std::max(9 * u, w * std::clamp(p, 0.0f, 1.0f)), y + 9 * u}, kGold, 4.5f * u);
+      }
       y += 24 * u;
-      std::snprintf(text, sizeof(text), s.next_xp ? "%u / %u XP" : "%u XP", unsigned(s.xp), unsigned(s.next_xp));
+      std::snprintf(text, sizeof(text), s.next_xp ? (german_ ? "%u / %u EP" : "%u / %u XP") : german_ ? "%u EP" : "%u XP",
+                    unsigned(s.xp), unsigned(s.next_xp));
       Text(dl, regular_, 16 * u, {x, y}, kDim, text);
       y += 34 * u;
       // The rows are gathered first and drawn when they fit: with a hat they ran past the panel
@@ -1182,26 +1912,15 @@ void FiguresScreen::Draw(float width, float height) {
       row("Gold", std::to_string(s.gold));
       row(german_ ? "Spielzeit" : "Play time", PlayTime(s.play_seconds, german_));
       std::snprintf(text, sizeof(text), "%d", sp::UpgradeCount(s));
-      row(german_ ? "Upgrades" : "Upgrades", text);
+      row(german_ ? "Verbesserungen" : "Upgrades", text);
       if (const int path = sp::UpgradePath(s)) {
         row(german_ ? "Pfad" : "Path", path == 1 ? (german_ ? "erster" : "first") : (german_ ? "zweiter" : "second"));
       }
-      if (!s.nickname.empty()) {
-        row(f.category == "Creation Crystals" ? (german_ ? "Imaginator" : "Imaginator")
-                                              : (german_ ? "Spitzname" : "Nickname"),
-            s.nickname);
+      // The name given in the game, unless the title says it already (an Imaginator's card is named after it).
+      if (!s.nickname.empty() && s.nickname != f.name && sp::DisplayName(s.nickname) != f.name) {
+        row(f.category == "Creation Crystals" ? "Imaginator" : german_ ? "Spitzname" : "Nickname", s.nickname);
       }
-      // A creation crystal's battle class, chosen when its Imaginator was made (the game's number,
-      // skylanders-portal FigureStats::creation_class; the names as Imaginators' German text).
-      if (f.category == "Creation Crystals" && s.creation_class) {
-        static constexpr const char* kClassNames[12][2] = {
-            {"Ritter", "Knight"},       {"S\xC3\xA4" "belrassler", "Swashbuckler"}, {"Boxer", "Brawler"},
-            {"W\xC3\xA4" "chter", "Sentinel"}, {nullptr, nullptr}, {"Schnellsch\xC3\xBC" "tze", "Quickshot"},
-            {"Bogenk\xC3\xA4" "mpfer", "Bowslinger"}, {"Panzerbrecher", "Bazooker"}, {"Zauberer", "Sorcerer"},
-            {nullptr, nullptr},         {"Schmetterer", "Smasher"},                 {"Ninja", "Ninja"}};
-        const uint8_t c = *s.creation_class;
-        if (c < 12 && kClassNames[c][0]) row(german_ ? "Klasse" : "Class", kClassNames[c][german_ ? 0 : 1]);
-      }
+      if (const sp::BattleClass* c = ClassOf(f)) row(german_ ? "Klasse" : "Class", german_ ? c->german : c->english);
       if (s.hat) {
         // The hat, as the games name it, with its picture and bonuses.
         auto hat = hats_.find(s.hat);
@@ -1222,16 +1941,16 @@ void FiguresScreen::Draw(float width, float height) {
         for (int bit = 0; bit < 3; ++bit) {
           if (s.platforms & (1 << bit)) on += (on.empty() ? "" : ", ") + std::string(kPlatforms[bit]);
         }
-        if (!on.empty()) row(german_ ? "War auf" : "Played on", on);
+        if (!on.empty()) row(german_ ? "Gespielt auf" : "Played on", on);
       }
       if (s.last_played) {
-        std::snprintf(text, sizeof(text), "%02u.%02u.%04u", unsigned(s.last_played->day), unsigned(s.last_played->month),
-                      unsigned(s.last_played->year));
+        const std::string day = DayText(s.last_played->day, s.last_played->month, s.last_played->year, german_);
+        std::snprintf(text, sizeof(text), "%s", day.c_str());
         row(german_ ? "Zuletzt gespielt" : "Last played", text);
       }
       // Fitting them: closer together first, then without the hat's picture line, then the last
       // rows left out.
-      const float room = bottom - 14 * u - y;
+      const float room = bottom - 26 * u - y;
       float step = 30 * u, hat_h = 52 * u;
       auto need = [&] {
         float h = 0;
@@ -1242,7 +1961,7 @@ void FiguresScreen::Draw(float width, float height) {
       if (need() > room) hat_h = 0;
       while (!rows.empty() && need() > room) rows.pop_back();
       for (const Row& r : rows) {
-        Text(dl, regular_, 18 * u, {x, y}, kDim, r.label);
+        Text(dl, RowFont(regular_, r.label), 18 * u, {x, y}, kDim, r.label);
         Text(dl, bold_, 18 * u, {x + w - TextWidth(bold_, 18 * u, r.value), y}, kWhite, r.value);
         y += step;
         if (!r.hat || hat_h == 0) continue;
@@ -1256,54 +1975,62 @@ void FiguresScreen::Draw(float width, float height) {
         if (!r.hat->bonuses.empty()) Text(dl, regular_, 16 * u, {bx, y + 12 * u}, kGold, r.hat->bonuses, x + w - bx);
         y += hat_h;
       }
-    } else if (!f.trap) {
+    } else if (!f.trap && (grows || !f.owned || f.marked)) {
       Text(dl, regular_, 18 * u, {x, y}, kDim,
            f.marked ? (german_ ? "Als \xE2\x80\x9E" "Hab ich\xE2\x80\x9C markiert; im Figurenordner ist keine Datei von ihm. "
                                  "Y nimmt die Markierung zur\xC3\xBC" "ck."
-                               : "Marked \"I own it\"; there is no file of it in the figure folder. Y takes the mark "
-                                 "back.")
-           : f.owned ? (german_ ? "Noch nicht gespielt: die Figur hat noch keinen Spielstand."
+                               : "Marked \"I own it\"; there is no file of it in the figure folder. Y removes the "
+                                 "mark.")
+           : f.owned ? (german_ ? "Noch nicht gespielt: Die Figur hat noch keinen Spielstand."
                                 : "Not played yet: the figure has no progress saved.")
-                     : !marks_enabled_ ? (german_ ? "Nicht in deinem Figurenordner." : "Not in your figure folder.")
+                     : !marks_enabled_ || f.twin ? (german_ ? "Nicht in deinem Figurenordner."
+                                                 : "Not in your figure folder.")
                      : (german_ ? "Nicht in deinem Figurenordner. Hast du ihn trotzdem? Y markiert ihn als "
                                   "\xE2\x80\x9E" "Hab ich\xE2\x80\x9C."
                                 : "Not in your figure folder. Do you have it anyway? Y marks it \"I own it\"."),
            w);
     }
     // The file's name at the bottom, below the rows (left out when they fill the panel).
-    if (const float file_y = std::max(y + 6 * u, bottom - 30 * u); !f.file.empty() && file_y + 16 * u <= bottom) {
+    if (const float file_y = std::max(y + 4 * u, count_y + 2 * u); !f.file.empty() && file_y <= count_y + 3 * u) {
       const std::u8string file = f.file.filename().u8string();
       Text(dl, regular_, 14 * u, {x, file_y}, Rgba(120, 130, 160), std::string(file.begin(), file.end()), w);
     }
   }
 
-  // The count and the hints.
+  // The count: whose figures they are (profiles.h), how many, how many of them played.
   char count[96];
-  if (all_) {
-    const int have = int(std::count_if(shown.begin(), shown.end(), [](const Figure* f) { return f->owned; }));
-    std::snprintf(count, sizeof(count), german_ ? "%d von %d dabei" : "%d of %d owned", have, n);
+  const bool items_shown = !kinds.empty() && kind_ == kKindItems;
+  if (items_shown && !all_) {
+    std::snprintf(count, sizeof(count), n == 1 ? (german_ ? "%d Objekt" : "%d item") : (german_ ? "%d Objekte" : "%d items"), n);
+  } else if (all_) {
+    const int have = int(std::count_if(every.begin(), every.end(), [](const Figure* f) { return f->owned; }));
+    std::snprintf(count, sizeof(count), german_ ? "Alle, %d von %d dabei" : "All of them, %d of %d owned", have,
+                  int(every.size()));
   } else {
-    const int played = int(std::count_if(shown.begin(), shown.end(), [](const Figure* f) { return f->played(); }));
+    const int played = int(std::count_if(every.begin(), every.end(), [](const Figure* f) { return f->played(); }));
     std::snprintf(count, sizeof(count),
-                  n == 1 ? (german_ ? "%d Figur  \xC2\xB7  %d gespielt" : "%d figure  \xC2\xB7  %d played")
-                         : (german_ ? "%d Figuren  \xC2\xB7  %d gespielt" : "%d figures  \xC2\xB7  %d played"),
-                  n, played);
+                  every.size() == 1 ? (german_ ? "%d Figur, %d gespielt" : "%d figure, %d played")
+                                    : (german_ ? "%d Figuren, %d gespielt" : "%d figures, %d played"),
+                  int(every.size()), played);
   }
-  Text(dl, regular_, 18 * u, {left, height - 82 * u}, kDim, count);
-  if (!message_.empty() && ImGui::GetTime() < message_until_) {
-    Text(dl, regular_, 18 * u, {left + TextWidth(regular_, 18 * u, count) + 30 * u, height - 82 * u},
-         Rgba(110, 220, 110), message_);
+  const std::string counted = (german_ ? "Profil " : "Profile ") + ActiveProfile().name + ": " + count;
+  Text(dl, regular_, 17 * u, {left, count_y}, kDim, counted);
+  DrawMessage(width, u);
+  const ImVec2 foot = hint_bar_.Begin(dl, width, height, u);
+  float hx = foot.x;
+  const float hy = foot.y, hs = hint_bar_.Size();
+  if (n && versions_of_.empty() && VersionsOf(*shown[selected_], every) > 1) {
+    hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "Versionen" : "Versions");
+  } else if (n && CanEdit(*shown[selected_]) && !(shown[selected_]->stats && TreeOf(*shown[selected_]))) {
+    hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "Bearbeiten" : "Edit");
+  } else if (n && shown[selected_]->stats && KindOf(*shown[selected_]) != kKindTraps && shown[selected_]->category != "Items") {
+    hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "Verbesserungen" : "Upgrades");
   }
-  float hx = left;
-  const float hy = height - 52 * u;
-  // Smaller when it doesn't fit the window (handheld mode, a narrow window).
-  const float hs = hint_row_.Size(22 * u);
-  hx = Hint(dl, bold_, hs, {hx, hy}, "LB/RB", Rgba(80, 90, 140), german_ ? "Spiel" : "Game");
-  if (!elements.empty()) hx = Hint(dl, bold_, hs, {hx, hy}, "LT/RT", Rgba(80, 90, 140), "Element");
-  hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "Upgrades" : "Upgrades");
   hx = Hint(dl, bold_, hs, {hx, hy}, "X", Rgba(50, 120, 220),
-            all_ ? (german_ ? "Nur meine" : "Only mine") : (german_ ? "Alle Skylander" : "Every Skylander"));
-  if (n && (marks_enabled_ || !shown[selected_]->file.empty())) {
+            all_        ? (german_ ? "Nur meine" : "Only mine")
+            : items_shown ? (german_ ? "Alle Objekte" : "Every item")
+                          : (german_ ? "Alle Skylander" : "Every Skylander"));
+  if (n && ((marks_enabled_ && !shown[selected_]->twin) || !shown[selected_]->file.empty())) {
     const Figure& f = *shown[selected_];
     hx = Hint(dl, bold_, hs, {hx, hy}, "Y", Rgba(220, 180, 40),
               !f.file.empty() ? (german_ ? "In anderes Profil kopieren" : "Copy to another profile")
@@ -1323,9 +2050,12 @@ void FiguresScreen::Draw(float width, float height) {
                   : (german_ ? "L\xC3\xB6schen" : "Delete"),
               "Del");
   }
+  if (marks_enabled_) {
+    hx = Hint(dl, bold_, hs, {hx, hy}, "L3", Rgba(80, 90, 140), german_ ? "Gruppen eintragen" : "Mark groups", "G");
+  }
   hx = Hint(dl, bold_, hs, {hx, hy}, "Back", Rgba(80, 90, 140), german_ ? "Rangliste" : "Leaderboard");
   hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
-  hint_row_.End(left, hx, width - 24 * u);
+  hint_bar_.End(hx);
   ImGui::End();
 }
 
@@ -1340,14 +2070,14 @@ void FiguresScreen::DrawBoard(float width, float height, float u) {
   // The profile's figures with progress (their files'), the Skylanders only.
   std::vector<const Figure*> mine;
   for (const Figure& f : owned_) {
-    if (f.stats && !f.file.empty() && f.element != sp::Element::kNone) mine.push_back(&f);
+    if (f.stats && !f.file.empty() && f.element != sp::Element::kNone && KindOf(f) != kKindTraps) mine.push_back(&f);
   }
   struct List {
     const char *de, *en;
   };
   static constexpr List kLists[] = {
       {"Spielzeit", "Play time"},         {"Gold", "Gold"},
-      {"Level", "Level"},                 {"Upgrades", "Upgrades"},
+      {"Stufe", "Level"},                 {"Verbesserungen", "Upgrades"},
       {"Heldenpunkte", "Hero points"},    {"Zuletzt gespielt", "Last played"},
       {"Bester pro Element", "Best of each element"}, {"Titel", "Titles"},
   };
@@ -1379,7 +2109,7 @@ void FiguresScreen::DrawBoard(float width, float height, float u) {
         if (s.gold) entries.push_back({f, double(s.gold), text, {}});
         break;
       case 2:
-        std::snprintf(text, sizeof(text), german_ ? "Stufe %u  " "\xC2\xB7" "  %u XP" : "Level %u  " "\xC2\xB7" "  %u XP",
+        std::snprintf(text, sizeof(text), german_ ? "Stufe %u, %u EP" : "Level %u, %u XP",
                       unsigned(s.level), unsigned(s.xp));
         if (s.xp) entries.push_back({f, double(s.xp), text, {}});
         break;
@@ -1393,8 +2123,8 @@ void FiguresScreen::DrawBoard(float width, float height, float u) {
         break;
       case 5:
         if (s.last_played) {
-          std::snprintf(text, sizeof(text), "%02u.%02u.%04u", unsigned(s.last_played->day),
-                        unsigned(s.last_played->month), unsigned(s.last_played->year));
+          const std::string day = DayText(s.last_played->day, s.last_played->month, s.last_played->year, german_);
+          std::snprintf(text, sizeof(text), "%s", day.c_str());
           entries.push_back({f, double(s.last_played->year) * 10000 + s.last_played->month * 100 + s.last_played->day,
                              text, {}});
         }
@@ -1411,7 +2141,7 @@ void FiguresScreen::DrawBoard(float width, float height, float u) {
         if (int(f->element) == e && f->stats->xp && (!best || f->stats->xp > best->stats->xp)) best = f;
       }
       if (!best) continue;
-      std::snprintf(text, sizeof(text), german_ ? "Stufe %u  " "\xC2\xB7" "  %u XP" : "Level %u  " "\xC2\xB7" "  %u XP",
+      std::snprintf(text, sizeof(text), german_ ? "Stufe %u, %u EP" : "Level %u, %u XP",
                     unsigned(best->stats->level), unsigned(best->stats->xp));
       const sp::Element el = sp::Element(e);
       entries.push_back({best, double(100 - e), text,
@@ -1455,11 +2185,11 @@ void FiguresScreen::DrawBoard(float width, float height, float u) {
         case 0: std::snprintf(text, sizeof(text), "%s", PlayTime(s.play_seconds, german_).c_str()); break;
         case 1:
         case 6:
-          std::snprintf(text, sizeof(text), german_ ? "Stufe %u  " "\xC2\xB7" "  %u XP" : "Level %u  " "\xC2\xB7" "  %u XP",
+          std::snprintf(text, sizeof(text), german_ ? "Stufe %u, %u EP" : "Level %u, %u XP",
                         unsigned(s.level), unsigned(s.xp));
           break;
         case 2: std::snprintf(text, sizeof(text), "%u Gold", unsigned(s.gold)); break;
-        case 3: std::snprintf(text, sizeof(text), "%d Upgrades", sp::UpgradeCount(s)); break;
+        case 3: std::snprintf(text, sizeof(text), german_ ? "%d Verbesserungen" : "%d Upgrades", sp::UpgradeCount(s)); break;
         case 4: std::snprintf(text, sizeof(text), german_ ? "%u Heldenpunkte" : "%u hero points", unsigned(s.hero_points)); break;
         default:
           std::snprintf(text, sizeof(text), german_ ? "auf %d Konsolen" : "on %d consoles", int(best_score));
@@ -1487,26 +2217,22 @@ void FiguresScreen::DrawBoard(float width, float height, float u) {
         favourite = german_ ? ElementDe(el) : std::string(sp::ElementName(el));
       }
     }
-    std::string line = (german_ ? "Gesamt: " : "In all: ") + PlayTime(uint32_t(std::min<uint64_t>(seconds, UINT32_MAX)), german_) +
-                       "  " "\xC2\xB7" "  " + std::to_string(gold) + " Gold";
-    if (!favourite.empty()) line += std::string("  " "\xC2\xB7" "  ") + (german_ ? "Lieblingselement: " : "Favourite element: ") + favourite;
-    Text(dl, regular_, 20 * u, {48 * u, 112 * u}, kDim, line);
+    std::string line = (german_ ? "Zusammen " : "In all ") + PlayTime(uint32_t(std::min<uint64_t>(seconds, UINT32_MAX)), german_) +
+                       (german_ ? " gespielt, " : " played, ") + std::to_string(gold) + " Gold";
+    if (!favourite.empty()) line += (german_ ? ", Lieblingselement " : ", favourite element ") + favourite;
+    DrawPageTitle(dl, bold_, regular_, u, german_ ? "Rangliste" : "Leaderboard", line);
   }
   // The lists as tabs.
   const float left = 48 * u, right = width - 48 * u;
-  float tx = left;
-  const float ty = 146 * u;
-  for (int i = 0; i < kCount; ++i) {
-    const std::string name = german_ ? kLists[i].de : kLists[i].en;
-    const float w = TextWidth(bold_, 18 * u, name) + 26 * u;
-    if (tx + w > right) break;
-    const bool on = i == board_list_;
-    dl->AddRectFilled({tx, ty}, {tx + w, ty + 34 * u}, on ? kGold : Rgba(30, 38, 80), 17 * u);
-    Text(dl, bold_, 18 * u, {tx + 13 * u, ty + 6 * u}, on ? Rgba(60, 35, 0) : kDim, name);
-    tx += w + 8 * u;
+  std::vector<PageTab> names;
+  for (const List& list : kLists) names.push_back({german_ ? list.de : list.en, {}});
+  if (const int clicked = DrawPageTabs(dl, bold_, {left, 74 * u}, right - left, 21 * u, names, board_list_, "LB", "RB");
+      clicked >= 0) {
+    board_list_ = clicked;
+    board_scroll_ = 0;
   }
   // The ranks.
-  const float top = 196 * u, row_h = 56 * u, bottom = height - 96 * u;
+  const float top = 118 * u, row_h = 56 * u, bottom = PageBottom(height, u);
   const int visible = std::max(1, int((bottom - top) / (row_h + 6 * u)));
   const int n = int(entries.size());
   if (pressed(ImGuiKey_DownArrow) || pressed(ImGuiKey_GamepadDpadDown) || pressed(ImGuiKey_GamepadLStickDown)) {
@@ -1527,10 +2253,7 @@ void FiguresScreen::DrawBoard(float width, float height, float u) {
   for (int i = board_scroll_; i < n && i < board_scroll_ + visible; ++i) {
     const Entry& en = entries[size_t(i)];
     const float y = top + (i - board_scroll_) * (row_h + 6 * u);
-    dl->AddRectFilled({left, y}, {right, y + row_h}, kPanel, 12 * u);
-    if (en.f->element != sp::Element::kNone) {
-      LeftStripe(dl, {left, y}, {right, y + row_h}, 8 * u, 12 * u, ElementColor(en.f->element));
-    }
+    DrawQuietRow(dl, {left, y}, {right, y + row_h});
     // The place: a medal for the first three.
     const ImVec2 mc{left + 44 * u, y + row_h * 0.5f};
     char place[8];
@@ -1542,11 +2265,7 @@ void FiguresScreen::DrawBoard(float width, float height, float u) {
       Text(dl, bold_, 20 * u, {mc.x - TextWidth(bold_, 20 * u, place) * 0.5f, mc.y - 12 * u}, kDim, place);
     }
     const ImVec2 pc{left + 104 * u, y + row_h * 0.5f};
-    const fs::path* picture = Picture(*en.f);
-    if (const ImTextureID texture = picture ? LoadTexture(*picture) : ImTextureID{}) {
-      const float r = 24 * u;
-      dl->AddImageRounded(texture, {pc.x - r, pc.y - r}, {pc.x + r, pc.y + r}, {0, 0}, {1, 1}, kWhite, 8 * u);
-    }
+    DrawFace(dl, pc, 24 * u, *en.f, 255, 255);
     float nx = left + 144 * u;
     if (!en.label.empty()) {
       // Titles in gold, elements in their colour; the column as wide as the widest of the list.
@@ -1557,12 +2276,13 @@ void FiguresScreen::DrawBoard(float width, float height, float u) {
     }
     Text(dl, bold_, 21 * u, {nx, y + 7 * u}, kWhite, Fit(bold_, 21 * u, en.f->name, right - nx - 320 * u));
     Text(dl, regular_, 15 * u, {nx, y + 32 * u}, kDim, Fit(regular_, 15 * u, en.f->game, right - nx - 320 * u));
-    Text(dl, bold_, 21 * u, {right - 20 * u - TextWidth(bold_, 21 * u, en.text), y + 16 * u}, kGold, en.text);
+    Text(dl, bold_, 21 * u, {right - 28 * u - TextWidth(bold_, 21 * u, en.text), y + 16 * u}, kGold, en.text);
   }
-  float hx = left;
-  const float hy = height - 52 * u;
-  hx = Hint(dl, bold_, 22 * u, {hx, hy}, "LB/RB", Rgba(80, 90, 140), german_ ? "Liste" : "List");
-  hx = Hint(dl, bold_, 22 * u, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur" "\xC3\xBC" "ck" : "Back");
+  const ImVec2 foot = hint_bar_.Begin(dl, width, height, u);
+  float hx = foot.x;
+  const float hy = foot.y, hs = hint_bar_.Size();
+  hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur" "\xC3\xBC" "ck" : "Back");
+  hint_bar_.End(hx);
 }
 
 bool FiguresScreen::CanReset(const Figure& f) {
@@ -1571,12 +2291,18 @@ bool FiguresScreen::CanReset(const Figure& f) {
 
 // Zurücksetzen (#75): the file backed up first (nothing changes if that fails), then the figure as it
 // comes out of the box written over it (StartedOver: the same toy, variant and serial; an Imaginators
-// toy keeps its signed blocks).
-static bool ResetFigureFile(const fs::path& file, const fs::path& figures_dir) {
+// toy keeps its signed blocks; a chase figure gets its level 5 and 2100 gold again, #215). It stays out of the games'
+// Shared progress from then on, as one restored from a backup in a game: else it would get its old level back.
+// `shares`: a game has Shared progress on, so also when nothing was shared yet. `left_out` false: that didn't work, the
+// reset did.
+static bool ResetFigureFile(const fs::path& file, const fs::path& figures_dir, bool shares, bool& left_out) {
   const std::optional<sp::FigureData> old = sp::LoadFigureFile(file);
   if (!old) return false;
   if (sp::BackUpFigureFile(file, sp::FigureBackupDir(file, figures_dir)).empty()) return false;
-  return sp::SaveFigureFileAtomic(file, StartedOver(*old, false));
+  if (!sp::SaveFigureFileAtomic(file, StartedOver(*old, false, file))) return false;
+  left_out = sp::LeaveOutOfSharedProgress({&file, 1}, figures_dir, shares);
+  if (!left_out) HubWarn("figure reset: shared_progress.txt is damaged or can't be written, the figure isn't left out");
+  return true;
 }
 
 void FiguresScreen::DrawManage(float width, float height, float u) {
@@ -1599,9 +2325,7 @@ void FiguresScreen::DrawManage(float width, float height, float u) {
   }
   const float pw = std::min(760 * u, width - 96 * u), ph = 300 * u;
   const ImVec2 a{(width - pw) * 0.5f, (height - ph) * 0.5f};
-  dl->AddRectFilled({0, 0}, {width, height}, Rgba(0, 0, 0, 140));
-  dl->AddRectFilled(a, {a.x + pw, a.y + ph}, kPanel, 18 * u);
-  dl->AddRect(a, {a.x + pw, a.y + ph}, kGold, 18 * u, 0, 3 * u);
+  DrawQuestionPanel(dl, width, height, a, {a.x + pw, a.y + ph}, u);
   const float x = a.x + 28 * u, w = pw - 56 * u;
   const std::string title = count == 3 ? (german_ ? "Zur\xC3\xBC" "cksetzen oder l\xC3\xB6schen: " : "Reset or delete: ")
                                        : (german_ ? "L\xC3\xB6schen: " : "Delete: ");
@@ -1625,31 +2349,43 @@ void FiguresScreen::DrawManage(float width, float height, float u) {
       "The file goes to the recycle bin (it can be restored from there)."};
   static constexpr const char* kWhatDe[] = {
       "Es \xC3\xA4ndert sich nichts.",
-      "Zur\xC3\xBC" "ck wie ein neues Spielzeug: Stufe 1, kein Gold, keine Upgrades, kein Hut, kein Spitzname. Die "
+      "Zur\xC3\xBC" "ck wie ein neues Spielzeug: Stufe 1, kein Gold, keine Verbesserungen, kein Hut, kein Spitzname. Die "
       "Datei, wie sie jetzt ist, bleibt in Backups\\Figures, und das Portal-Men\xC3\xBC im Spiel kann sie "
       "zur\xC3\xBC" "ckholen (Sicherungen).",
       "Die Datei kommt in den Papierkorb (von dort l\xC3\xA4sst sie sich wiederherstellen)."};
+  // A Spyro's Adventure chase variant comes out of its pack at level 5 with 2100 gold, and Reset gives it that (#215).
+  static constexpr const char* kChaseResetEn =
+      "Back to a new toy: this chase variant starts at level 5 with 2100 gold, no upgrades, hat or nickname. The "
+      "file as it is now is kept in Backups\\Figures, and the portal menu in the game can put it back (Backups).";
+  static constexpr const char* kChaseResetDe =
+      "Zur\xC3\xBC" "ck wie ein neues Spielzeug: Diese seltene Variante beginnt auf Stufe 5 mit 2100 Gold, keine "
+      "Verbesserungen, kein Hut, kein Spitzname. Die Datei, wie sie jetzt ist, bleibt in Backups\\Figures, und das "
+      "Portal-Men\xC3\xBC im Spiel kann sie zur\xC3\xBC" "ckholen (Sicherungen).";
+  const bool chase_reset = manage_choice_ == 1 && sp::IsMadeChaseTwin(f.twin);
   Text(dl, regular_, 20 * u, {x, a.y + 72 * u}, kWhite,
-       german_ ? kWhatDe[manage_choice_] : kWhatEn[manage_choice_], w);
+       chase_reset ? (german_ ? kChaseResetDe : kChaseResetEn)
+                   : (german_ ? kWhatDe[manage_choice_] : kWhatEn[manage_choice_]),
+       w);
   for (int k = 0; k < count; ++k) {
     const int b = buttons[size_t(k)];
     const bool on = k == at;
     const ImVec2 p{x + float(k) * (bw + 20 * u), by}, q{p.x + bw, p.y + bh};
-    dl->AddRectFilled(p, q, on ? (b == 0 ? Rgba(60, 80, 160) : Rgba(150, 50, 50)) : Rgba(30, 34, 60), 12 * u);
-    dl->AddRect(p, q, on ? kGold : kEdge, 12 * u, 0, (on ? 3.0f : 1.5f) * u);
     const std::string label = b == 0   ? (german_ ? "Behalten" : "Keep it")
                               : b == 1 ? (german_ ? "Zur\xC3\xBC" "cksetzen" : "Reset")
                                        : (german_ ? "L\xC3\xB6schen" : "Delete");
-    const std::string shown_label = Fit(bold_, 22 * u, label, bw - 16 * u);
-    Text(dl, bold_, 22 * u, {p.x + (bw - TextWidth(bold_, 22 * u, shown_label)) * 0.5f, p.y + 13 * u}, kWhite,
-         shown_label);
+    DrawChoiceButton(dl, bold_, p, q, 22 * u, Fit(bold_, 22 * u, label, bw - 24 * u), on, b != 0);
   }
   const bool go = clicked || once(ImGuiKey_GamepadFaceDown) || once(ImGuiKey_Enter);
   if (go && manage_choice_ != 0) {
     const bool reset = manage_choice_ == 1;
     const std::string name = f.name;
     const fs::path file = f.file;
-    const bool done = reset ? ResetFigureFile(file, figures_dir_) : MovePathToTrash(file);
+    bool left_out = true;
+    std::vector<fs::path> exes;
+    if (reset && games_) {
+      for (const Found& g : *games_) exes.push_back(g.exe);
+    }
+    const bool done = reset ? ResetFigureFile(file, figures_dir_, AnySharesProgress(exes), left_out) : MovePathToTrash(file);
     message_ = reset ? (done ? (german_ ? "Zur\xC3\xBC" "ckgesetzt: " : "Reset: ") + name +
                                    (german_ ? " (die alte Datei liegt in Backups\\Figures)"
                                             : " (the old file is in Backups\\Figures)")
@@ -1659,29 +2395,150 @@ void FiguresScreen::DrawManage(float width, float height, float u) {
                                    (german_ ? " (im Papierkorb)" : " (in the recycle bin)")
                              : (german_ ? "Die Figur lie\xC3\x9F sich nicht l\xC3\xB6schen."
                                         : "Could not delete the figure."));
-    message_until_ = ImGui::GetTime() + 6.0;
+    if (!left_out) {
+      message_ += german_ ? ". Die Spiele geben ihr vielleicht wieder den geteilten Fortschritt: shared_progress.txt im "
+                            "Figurenordner ist besch\xC3\xA4" "digt oder gesperrt."
+                          : ". The games may give it the shared progress again: shared_progress.txt in the figures folder is "
+                            "damaged or locked.";
+    }
+    message_until_ = ImGui::GetTime() + (left_out ? 6.0 : 12.0);
+    message_kind_ = done ? NoticeKind::kGood : NoticeKind::kBad;
     // The lists again (f is gone with them), the same tab and chip; after a reset the same figure
     // chosen, after a delete the one that took its place.
-    const int tab = tab_, element = element_, selected = selected_;
+    const int tab = tab_, kind = kind_, selected = selected_;
     const bool all = all_;
+    const std::string versions = versions_of_;
     Open(figures_dir_);
     tab_ = tab;
-    element_ = element;
+    kind_ = kind;
     all_ = all;
+    versions_of_ = versions;
     selected_ = selected;
-    if (reset) {
-      const std::vector<const Figure*> shown = Shown();
-      for (size_t i = 0; i < shown.size(); ++i) {
-        if (shown[i]->file == file) selected_ = int(i);
-      }
-    }
+    if (reset) Select([&](const Figure& other) { return other.file == file; });
   } else if (go || once(ImGuiKey_Escape) || once(ImGuiKey_GamepadFaceRight)) {
     managing_ = false;
   }
-  float hx = 48 * u;
-  const float hy = height - 52 * u;
-  hx = Hint(dl, bold_, 22 * u, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "W\xC3\xA4hlen" : "Choose");
-  hx = Hint(dl, bold_, 22 * u, {hx, hy}, "B", Rgba(80, 90, 140), german_ ? "Behalten" : "Keep it");
+  const ImVec2 foot = hint_bar_.Begin(dl, width, height, u);
+  float hx = foot.x;
+  const float hy = foot.y, hs = hint_bar_.Size();
+  hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "W\xC3\xA4hlen" : "Choose");
+  hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(80, 90, 140), german_ ? "Behalten" : "Keep it");
+  hint_bar_.End(hx);
+}
+
+void FiguresScreen::DrawGroups(float width, float height, float u) {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImGuiIO& io = ImGui::GetIO();
+  auto pressed = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, true); };
+  auto once = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
+  const int n = int(groups_.size());
+  // Two columns once one would get too long.
+  const int cols = n > 9 ? 2 : 1, rows = (n + cols - 1) / cols;
+  if (pressed(ImGuiKey_UpArrow) || pressed(ImGuiKey_GamepadDpadUp) || pressed(ImGuiKey_GamepadLStickUp)) {
+    group_at_ = (group_at_ + n - 1) % n;
+  }
+  if (pressed(ImGuiKey_DownArrow) || pressed(ImGuiKey_GamepadDpadDown) || pressed(ImGuiKey_GamepadLStickDown)) {
+    group_at_ = (group_at_ + 1) % n;
+  }
+  if (pressed(ImGuiKey_LeftArrow) || pressed(ImGuiKey_GamepadDpadLeft) || pressed(ImGuiKey_GamepadLStickLeft)) {
+    if (group_at_ >= rows) group_at_ -= rows;
+  }
+  if (pressed(ImGuiKey_RightArrow) || pressed(ImGuiKey_GamepadDpadRight) || pressed(ImGuiKey_GamepadLStickRight)) {
+    if (cols > 1 && group_at_ < rows) group_at_ = std::min(group_at_ + rows, n - 1);
+  }
+  // Every game's twelve rows still leave room above the hints.
+  const float row = (rows > 10 ? 35 : 38) * u, pw = std::min((cols > 1 ? 860 : 560) * u, width - 96 * u);
+  const float ph = 144 * u + row * float(rows);
+  const ImVec2 a{(width - pw) * 0.5f, std::max(20 * u, (height - ph) * 0.5f - 20 * u)};
+  DrawQuestionPanel(dl, width, height, a, {a.x + pw, a.y + ph}, u);
+  const float x = a.x + 28 * u, w = pw - 56 * u;
+  const std::string where = tab_ >= 0 ? std::string(kGames[tab_]) : (german_ ? "alle Spiele" : "every game");
+  Text(dl, bold_, 26 * u, {x, a.y + 20 * u}, kGold,
+       Fit(bold_, 26 * u, (german_ ? "Hab ich: ganze Gruppen, " : "I own it: whole groups, ") + where, w));
+  Text(dl, regular_, 17 * u, {x, a.y + 56 * u}, kDim,
+       german_ ? "F\xC3\xBCr deine Sammlung in Core of Light. Figurendateien entstehen dabei nicht."
+               : "For your collection in the launcher. It makes no figure files.",
+       w);
+  const float cw = (w - (cols > 1 ? 20 * u : 0)) / float(cols), top = a.y + 96 * u;
+  bool clicked = false;
+  for (int i = 0; i < n; ++i) {
+    const MarkGroup& g = groups_[size_t(i)];
+    const ImVec2 p{x + float(i / rows) * (cw + 20 * u), top + float(i % rows) * row}, q{p.x + cw, p.y + row - 5 * u};
+    if (io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y) {
+      if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) group_at_ = i;
+      if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        group_at_ = i;
+        clicked = true;
+      }
+    }
+    if (i == group_at_) DrawChosenRow(dl, p, q);
+    // The box, ticked when the group is chosen.
+    const float s = 18 * u, by = (p.y + q.y - s) * 0.5f, bx = p.x + 10 * u;
+    dl->AddRectFilled({bx, by}, {bx + s, by + s}, Rgba(8, 14, 36, 235), 4 * u);
+    dl->AddRect({bx, by}, {bx + s, by + s}, g.chosen ? kGold : Rgba(120, 150, 215, 200), 4 * u, 0, 1.6f * u);
+    if (g.chosen) {
+      dl->AddLine({bx + 4 * u, by + 9 * u}, {bx + 8 * u, by + 13 * u}, kGold, 2.6f * u);
+      dl->AddLine({bx + 8 * u, by + 13 * u}, {bx + 14 * u, by + 5 * u}, kGold, 2.6f * u);
+    }
+    const std::string count = std::to_string(g.total - g.missing) + "/" + std::to_string(g.total);
+    const float tw = TextWidth(regular_, 17 * u, count);
+    Text(dl, regular_, 17 * u, {q.x - tw - 12 * u, p.y + 7 * u}, kDim, count);
+    const std::string name = g.name.starts_with("Series ") ? Badge(g.name, german_)
+                             : german_ && g.name == "Sidekicks" ? "Erste Mini-Skylander"  // the Minis are a row of their own
+                                                                : Category(g.name, german_);
+    Text(dl, bold_, 19 * u, {bx + s + 12 * u, p.y + 5 * u}, g.chosen ? kWhite : kDim,
+         Fit(bold_, 19 * u, name, cw - tw - s - 48 * u));
+  }
+  if (clicked || once(ImGuiKey_GamepadFaceDown) || once(ImGuiKey_Enter) || once(ImGuiKey_Space)) {
+    groups_[size_t(group_at_)].chosen = !groups_[size_t(group_at_)].chosen;
+  }
+  int missing = 0, marked = 0;
+  for (const MarkGroup& g : groups_) {
+    if (!g.chosen) continue;
+    missing += g.missing;
+    marked += g.marked;
+  }
+  if (!message_.empty() && ImGui::GetTime() < message_until_) {
+    Text(dl, bold_, 18 * u, {x, a.y + ph - 38 * u}, Rgba(110, 220, 110), Fit(bold_, 18 * u, message_, w));
+  }
+  // X: all of the chosen groups that are still missing; Y: the marks of the chosen groups back (figures with a file stay).
+  const bool mark = missing && (once(ImGuiKey_GamepadFaceLeft) || once(ImGuiKey_X));
+  const bool unmark = !mark && marked && (once(ImGuiKey_GamepadFaceUp) || once(ImGuiKey_Y) || once(ImGuiKey_C));
+  if (mark || unmark) {
+    for (const Figure& f : catalog_) {
+      if (f.twin || f.another || (tab_ >= 0 && f.game != kGames[tab_]) || (mark ? f.owned : !f.marked)) continue;
+      const sp::SkylanderInfo* info = sp::FindSkylander(f.id, f.variant);
+      if (!info) continue;
+      const std::string name = MarkGroupOf(*info);
+      if (std::none_of(groups_.begin(), groups_.end(), [&](const MarkGroup& g) { return g.chosen && g.name == name; })) {
+        continue;
+      }
+      if (mark) marked_.insert({f.id, f.variant}); else marked_.erase({f.id, f.variant});
+    }
+    const bool saved = SaveMarks();
+    grouping_ = true;  // Open closed the page
+    CountGroups();
+    message_ = !saved ? (german_ ? "Die Liste lie\xC3\x9F sich nicht speichern." : "The list could not be saved.")
+               : mark ? std::to_string(missing) + (german_ ? " eingetragen." : " marked as yours.")
+                      : std::to_string(marked) + (german_ ? " wieder ausgetragen." : " marks removed.");
+    message_until_ = ImGui::GetTime() + 5.0;
+  } else if (once(ImGuiKey_Escape) || once(ImGuiKey_GamepadFaceRight) || once(ImGuiKey_GamepadL3) || once(ImGuiKey_G)) {
+    grouping_ = false;
+  }
+  const ImVec2 foot = hint_bar_.Begin(dl, width, height, u);
+  float hx = foot.x;
+  const float hy = foot.y, hs = hint_bar_.Size();
+  hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "Ausw\xC3\xA4hlen" : "Choose");
+  if (missing) {
+    hx = Hint(dl, bold_, hs, {hx, hy}, "X", Rgba(50, 120, 220),
+              ((german_ ? "Hab ich alle (" : "I own them all (") + std::to_string(missing) + ")").c_str());
+  }
+  if (marked) {
+    hx = Hint(dl, bold_, hs, {hx, hy}, "Y", Rgba(220, 180, 40),
+              ((german_ ? "Wieder austragen (" : "Remove the marks (") + std::to_string(marked) + ")").c_str());
+  }
+  hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
+  hint_bar_.End(hx);
 }
 
 void FiguresScreen::DrawCopy(float width, float height, float u) {
@@ -1697,18 +2554,16 @@ void FiguresScreen::DrawCopy(float width, float height, float u) {
   const float pw = std::min(640 * u, width - 96 * u), row = 46 * u;
   const float ph = 120 * u + row * float(n);
   const ImVec2 a{(width - pw) * 0.5f, (height - ph) * 0.5f};
-  dl->AddRectFilled({0, 0}, {width, height}, Rgba(0, 0, 0, 140));
-  dl->AddRectFilled(a, {a.x + pw, a.y + ph}, kPanel, 18 * u);
-  dl->AddRect(a, {a.x + pw, a.y + ph}, kGold, 18 * u, 0, 3 * u);
+  DrawQuestionPanel(dl, width, height, a, {a.x + pw, a.y + ph}, u);
   Text(dl, bold_, 26 * u, {a.x + 28 * u, a.y + 20 * u}, kGold,
        Fit(bold_, 26 * u, (german_ ? "Kopieren: " : "Copy: ") + copy_figure_.name, pw - 56 * u));
   Text(dl, regular_, 18 * u, {a.x + 28 * u, a.y + 58 * u}, kDim,
        german_ ? "In welches Profil? Die Figur bleibt auch hier, wie sie ist."
-               : "Into which profile? The figure stays here as well, as it is.");
+               : "To which profile? The figure stays here too, unchanged.");
   for (int i = 0; i < n; ++i) {
     const float y = a.y + 96 * u + row * float(i);
     if (i == copy_target_) {
-      dl->AddRectFilled({a.x + 20 * u, y - 4 * u}, {a.x + pw - 20 * u, y + row - 10 * u}, Rgba(60, 70, 140), 10 * u);
+      DrawChosenRow(dl, {a.x + 20 * u, y - 4 * u}, {a.x + pw - 20 * u, y + row - 10 * u});
     }
     Text(dl, bold_, 22 * u, {a.x + 36 * u, y + 2 * u}, i == copy_target_ ? kWhite : kDim, copy_targets_[size_t(i)].name);
   }
@@ -1727,14 +2582,17 @@ void FiguresScreen::DrawCopy(float width, float height, float u) {
     message_ = copied ? (german_ ? "Kopiert ins Profil " : "Copied to the profile ") + target.name
                       : (german_ ? "Konnte nicht kopieren" : "Could not copy");
     message_until_ = ImGui::GetTime() + 5.0;
+    message_kind_ = copied ? NoticeKind::kGood : NoticeKind::kBad;
     copying_ = false;
   } else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
     copying_ = false;
   }
-  float hx = 48 * u;
-  const float hy = height - 52 * u;
-  hx = Hint(dl, bold_, 22 * u, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "Kopieren" : "Copy");
-  hx = Hint(dl, bold_, 22 * u, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Abbrechen" : "Cancel");
+  const ImVec2 foot = hint_bar_.Begin(dl, width, height, u);
+  float hx = foot.x;
+  const float hy = foot.y, hs = hint_bar_.Size();
+  hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "Kopieren" : "Copy");
+  hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Abbrechen" : "Cancel");
+  hint_bar_.End(hx);
 }
 
 }  // namespace coreoflight

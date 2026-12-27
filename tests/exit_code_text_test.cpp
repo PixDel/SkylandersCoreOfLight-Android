@@ -36,9 +36,21 @@ int main() {
   // Windows: the NTSTATUS words, and no signal names for the same numbers.
   CHECK(Is(ExitCodeKind(0xC0000005, false), ", an access violation"));
   CHECK(Is(ExitCodeKind(0xC0000135, false), ", a DLL missing"));
+  // Windows' code integrity refused the exe (#181): its own words and the crash box's hint, Windows only.
+  CHECK(std::strstr(ExitCodeKind(0xC0E90002, false), "Smart App Control") != nullptr);
+  CHECK(coreoflight::ExitCodeIsIntegrityBlock(0xC0E90002, false));
+  CHECK(!coreoflight::ExitCodeIsIntegrityBlock(0xC0E90002, true));
+  CHECK(!coreoflight::ExitCodeIsIntegrityBlock(0xC0000005, false));
   CHECK(Is(ExitCodeSignal(0x87, false), ""));
   CHECK(Is(ExitCodeKind(0x87, false), ""));
   CHECK(!ExitCodeIsBusError(0x87, false));
+  // The graphics device lost under the game: the line of the game's log, with each renderer; other ends say nothing.
+  CHECK(coreoflight::LogSaysGraphicsLost("[error] [gpu] [t1] D3D12 device removed: HRESULT 0x887A0005 - DEVICE_REMOVED\n"
+                                         "[error] [core] [t1] Crash: abort on thread 1\n"));
+  CHECK(coreoflight::LogSaysGraphicsLost("[error] [gpu] [t1] Graphics device lost\n"));
+  CHECK(!coreoflight::LogSaysGraphicsLost("[error] [core] [t1] Crash: exception C0000005, read of guest 00000000\n"));
+  CHECK(!coreoflight::LogSaysGraphicsLost("[info] [gpu] [t1] DRED (Device Removed Extended Data) enabled\n"));
+  CHECK(!coreoflight::LogSaysGraphicsLost(""));
   // An NTSTATUS on Linux is no signal either.
   CHECK(Is(ExitCodeKind(0xC0000005, true), ""));
 

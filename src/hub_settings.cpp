@@ -77,6 +77,7 @@ HubSettings LoadHubSettings() {
   s.figures_only_mine = IsOn(get("figures_only_mine"), s.figures_only_mine);
   s.figures_marks = IsOn(get("figures_marks"), s.figures_marks);
   s.figures_progress = IsOn(get("figures_progress"), s.figures_progress);
+  s.figures_edit = IsOn(get("figures_edit"), s.figures_edit);
   s.title_music = IsOn(get("title_music"), s.title_music);
   if (const std::string v = get("music_volume"); !v.empty() && std::all_of(v.begin(), v.end(), ::isdigit) && v.size() < 4) {
     s.music_volume = std::clamp(std::stoi(v), 0, 100);
@@ -87,9 +88,16 @@ HubSettings LoadHubSettings() {
   s.auto_update_games = IsOn(get("auto_update_games"), s.auto_update_games);
   if (const std::string handheld = get("handheld"); handheld == "on" || handheld == "off") s.handheld = handheld;
   s.setup_done = IsOn(get("setup_done"), s.setup_done);
+  s.ask_name = IsOn(get("ask_name"), s.ask_name);
   s.games_dir = Unescaped(get("games_dir"));
   s.old_data_kept = IsOn(get("old_data_kept"), s.old_data_kept);
   s.ds3_folder = Unescaped(get("ds3_folder"));
+  if (const int size = std::atoi(get("ui_size").c_str()); size >= 80 && size <= 160) s.ui_size = size;
+  if (const std::string font = get("font"); !font.empty()) s.font = font;
+  s.coop_show_me = IsOn(get("coop_show_me"), s.coop_show_me);
+  if (const std::string v = get("coop_mbit"); !v.empty() && std::all_of(v.begin(), v.end(), ::isdigit) && v.size() < 4) {
+    s.coop_mbit = std::clamp(std::stoi(v), 0, 40);
+  }
   for (int p = 0; p < 2; ++p) {
     const std::string v = get(p == 0 ? "pad_rumble_p1" : "pad_rumble_p2");
     if (!v.empty() && v.size() < 4 && std::all_of(v.begin(), v.end(), ::isdigit)) {
@@ -150,17 +158,22 @@ void PortableDataLabels(std::string& en, std::string& de) {
 }
 
 std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
-                                               const std::map<std::string, std::string>& keys) {
+                                               const std::map<std::string, std::string>& keys,
+                                               const std::vector<SharedGame>& games) {
   auto out = std::make_shared<GameSettings>();
   out->config_file = HubSettingsFile();
+  // Three tabs (the owner, 2026-12-17): one page had 24 rows, 8 of them in view, "Report a problem" the last.
+  // hub_settings.h kHubControllerPage counts them.
   GameSettingsPage page{"Core of Light", "Core of Light", {}};
+  GameSettingsPage data_page{"Data and backups", "Daten und Sicherungen", {}};
+  GameSettingsPage help_page{"Updates and help", "Updates und Hilfe", {}};
   GameSetting language;
   language.cvar = "language";
   language.en = "Language";
   language.de = "Sprache";
-  language.help_en = "The language of the launcher's menus. Automatic follows Windows. Each game's own "
+  language.help_en = "The language of the launcher's menus. Automatic follows your system. Each game's own "
                      "language is on its card (Y).";
-  language.help_de = "Die Sprache der Men\xC3\xBCs in Core of Light. Automatisch folgt Windows. Die Sprache jedes "
+  language.help_de = "Die Sprache der Men\xC3\xBCs in Core of Light. Automatisch folgt deinem System. Die Sprache jedes "
                      "Spiels steht auf seiner Karte (Y).";
 #ifdef __ANDROID__
   language.help_en = "The language of the launcher's menus. Automatic follows the device's language. Each game's own "
@@ -175,26 +188,36 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                       {"english", "English", "English"}};
   page.settings.push_back(language);
   page.settings.push_back(Switch(
-      "figures_only_mine", "Figures: only mine", "Figuren: nur meine",
+      "figures_only_mine", "Show only my figures", "Nur meine Figuren zeigen",
       "On: the figure library opens on your figures. Off: on every Skylander, yours highlighted. X "
       "switches in the library too.",
       "An: Die Figuren-Bibliothek \xC3\xB6" "ffnet mit deinen Figuren. Aus: mit allen Skylandern, deine "
       "hervorgehoben. X wechselt auch in der Bibliothek.",
       settings.figures_only_mine));
   page.settings.push_back(Switch(
-      "figures_marks", "\"I own it\" marks", "\xE2\x80\x9EHab ich\xE2\x80\x9C-Markierungen",
+      "figures_marks", "Mark figures I own", "Eigene Figuren markieren",
       "On: Y marks a Skylander you have no file of (a figure on the shelf) as yours. Off: only figure "
       "files count, and marks are left out.",
       "An: Y markiert einen Skylander, von dem du keine Datei hast (Figur im Regal), als deinen. Aus: "
       "Nur Figurendateien z\xC3\xA4hlen, Markierungen bleiben weg.",
       settings.figures_marks));
   page.settings.push_back(Switch(
-      "figures_progress", "Figures: collection progress", "Figuren: Sammlungsstand",
+      "figures_progress", "Show collection progress", "Sammlungsstand zeigen",
       "For collectors: each tab of the figure library says how many of its figures you have, e.g. "
       "84/120, and the library shows every figure, the ones you don't have yet greyed.",
       "F\xC3\xBCr Sammler: Jeder Reiter der Figuren-Bibliothek zeigt, wie viele seiner Figuren du hast, "
       "z. B. 84/120, und die Bibliothek zeigt alle Figuren, die fehlenden ausgegraut.",
       settings.figures_progress));
+  page.settings.push_back(Switch(
+      "figures_edit", "Edit figures", "Figuren bearbeiten",
+      "On: the figure library can change a Skylander's level, gold, path, upgrades, hat and nickname (A on the figure, then "
+      "X). A backup is made first. A figure with another level, gold or upgrades counts as a cheat in the games. Not "
+      "during a Soul Gem or Nuzlocke run.",
+      "An: In der Figuren-Bibliothek lassen sich Stufe, Gold, Pfad, Verbesserungen, Hut und Spitzname eines "
+      "Skylanders \xC3\xA4ndern (A auf der Figur, dann X). Vorher wird sie gesichert. Mit "
+      "ge\xC3\xA4nderter Stufe, Gold oder Verbesserungen z\xC3\xA4hlt sie in den Spielen als Cheat. Nicht w\xC3\xA4hrend eines "
+      "Seelenstein- oder Nuzlocke-Laufs.",
+      settings.figures_edit));
   page.settings.push_back(Switch(
       "title_music", "Title music", "Titelmusik",
       "A game's title music while its card is chosen, straight from the game's disc.",
@@ -206,8 +229,8 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
     volume.cvar = "music_volume";
     volume.en = "Music volume";
     volume.de = "Musik-Lautst\xC3\xA4rke";
-    volume.help_en = "How loud the title music plays in the launcher, heard while you change it: left / right "
-                     "(faster when held) or drag the bar. The games' own volume is in their settings.";
+    volume.help_en = "How loud the title music plays in the launcher. Press left / right (faster when held) or "
+                     "drag the bar; you hear the change right away. The games' own volume is in their settings.";
     volume.help_de = "Wie laut die Titelmusik in Core of Light spielt, schon beim Verstellen zu h\xC3\xB6ren: links / rechts "
                      "(gehalten schneller) oder den Balken ziehen. Die Lautst\xC3\xA4rke der Spiele steht in ihren "
                      "Einstellungen.";
@@ -226,9 +249,51 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                                  "Bildschirme gleiten und blenden ein; Lichtfunken laufen um die gew\xC3\xA4hlte "
                                  "Spielkarte und das Profilbild.",
                                  settings.animations));
-  // Android: not the rows for a PC only. Handheld mode and fullscreen (the app always fills the screen, its text is
-  // already larger), portable data on a USB stick, and what belongs to SuperChargers and Imaginators (not on
-  // Android).
+  {
+    GameSetting font;
+    font.cvar = "font";
+    font.en = "Font";
+    font.de = "Schrift";
+    font.help_en = "Names and buttons in the font of your games, read from their discs. Automatic takes the game you "
+                   "played last, for the start screen and the pages of all games. A game's own pages always have its own "
+                   "font, except with Plain.";
+    font.help_de = "Namen und Kn\xC3\xB6" "pfe in der Schrift deiner Spiele, von den Discs gelesen. Automatisch nimmt das "
+                   "zuletzt gespielte Spiel, f\xC3\xBCr die Startseite und die Seiten f\xC3\xBCr alle Spiele. Die Seiten "
+                   "eines Spiels haben immer seine eigene Schrift, au\xC3\x9F" "er bei Schlicht.";
+    font.type = "string";
+    font.category = kCategory;
+    font.value = "auto";
+    font.options = {{"auto", "Automatic (last played game)", "Automatisch (zuletzt gespielt)"}};
+    for (const SharedGame& game : games) {
+      font.options.push_back({game.key, game.name_en, game.name_de});
+      if (game.key == settings.font) font.value = game.key;  // a game that is gone: automatic
+    }
+    font.options.push_back({"plain", "Plain", "Schlicht"});
+    if (settings.font == "plain") font.value = "plain";
+    page.settings.push_back(std::move(font));
+  }
+#ifdef __ANDROID__
+  {
+    // The size of the launcher's texts and buttons: screens from a small handheld's to a tablet's.
+    GameSetting size;
+    size.cvar = "ui_size";
+    size.en = "Size of text and buttons";
+    size.de = "Gr\xC3\xB6\xC3\x9F" "e von Text und Kn\xC3\xB6" "pfen";
+    size.help_en = "How large the launcher's pages are drawn. Larger is easier to read on a small screen, smaller shows "
+                   "more at once. The games' own menus have their own size, in each game's settings.";
+    size.help_de = "Wie gro\xC3\x9F die Seiten von Core of Light gezeichnet werden. Gr\xC3\xB6\xC3\x9F" "er liest sich auf "
+                   "einem kleinen Bildschirm leichter, kleiner zeigt mehr auf einmal. Die Men\xC3\xBCs der Spiele haben "
+                   "ihre eigene Gr\xC3\xB6\xC3\x9F" "e, in den Einstellungen jedes Spiels.";
+    size.type = "string";
+    size.category = kCategory;
+    size.value = std::to_string(settings.ui_size);
+    size.options = {{"100", "Small", "Klein"}, {"112", "Normal", "Normal"}, {"125", "Large", "Gro\xC3\x9F"},
+                    {"140", "Very large", "Sehr gro\xC3\x9F"}};
+    page.settings.push_back(std::move(size));
+  }
+#endif
+  // Android: not the rows for a PC only. Handheld mode and fullscreen (the app always fills the screen), portable data
+  // on a USB stick, and what belongs to SuperChargers and Imaginators (not on Android).
 #ifndef __ANDROID__
   {
     // Handheld mode (#39): bigger screens, games set up at 1x.
@@ -236,15 +301,15 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
     handheld.cvar = "handheld";
     handheld.en = "Handheld mode";
     handheld.de = "Handheld-Modus";
-    handheld.help_en = "For handheld PCs (ROG Ally, Legion Go, Steam Deck with Windows): the launcher's screens "
-                       "are drawn bigger, and a game set up here starts with resolution scale 1x, easier on the "
-                       "battery. Automatic: on when the screen is small or the chip is a handheld's. A game's "
-                       "settings you've made stay as they are.";
-    handheld.help_de = "F\xC3\xBCr Handheld-PCs (ROG Ally, Legion Go, Steam Deck mit Windows): Die Bildschirme "
-                       "von Core of Light werden gr\xC3\xB6\xC3\x9F" "er gezeichnet, und ein hier eingerichtetes Spiel "
-                       "startet mit Aufl\xC3\xB6sungsskala 1x, das schont den Akku. Automatisch: an, wenn der "
-                       "Bildschirm klein ist oder der Chip einer f\xC3\xBCr Handhelds ist. Deine Einstellungen "
-                       "eines Spiels bleiben, wie sie sind.";
+    handheld.help_en = "For handheld PCs (ROG Ally, Legion Go, Steam Deck with Windows): the launcher's screens are "
+                       "drawn bigger, and a game set up here starts at a resolution of 1x, easier on the battery. "
+                       "Automatic: on when the screen is small or the chip is a handheld's. A game's settings you've "
+                       "made stay as they are.";
+    handheld.help_de = "F\xC3\xBCr Handheld-PCs (ROG Ally, Legion Go, Steam Deck mit Windows): Die Bildschirme von "
+                       "Core of Light werden gr\xC3\xB6\xC3\x9F" "er gezeichnet, und ein hier eingerichtetes Spiel "
+                       "startet mit der Aufl\xC3\xB6sung 1x, das schont den Akku. Automatisch: an, wenn der "
+                       "Bildschirm klein ist oder der Chip einer f\xC3\xBCr Handhelds ist. Deine Einstellungen eines "
+                       "Spiels bleiben, wie sie sind.";
     handheld.type = "string";
     handheld.category = kCategory;
     handheld.value = settings.handheld;
@@ -255,18 +320,18 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                                  "The launcher fills the screen and starts that way, for the TV or a handheld. F11 or "
                                  "Alt+Enter switch it too; --fullscreen on its command line (Steam's launch options) "
                                  "starts it in fullscreen whatever this says.",
-                                 "Core of Light f\xC3\xBCllt den Bildschirm und startet auch so, f\xC3\xBCr den Fernseher "
-                                 "oder einen Handheld. F11 oder Alt+Enter schalten auch um; --fullscreen in seiner "
-                                 "Befehlszeile (Steams Startoptionen) startet ihn immer im Vollbild.",
+                                 "Core of Light f\xC3\xBCllt den Bildschirm und startet auch so, f\xC3\xBCr den "
+                                 "Fernseher oder einen Handheld. F11 oder Alt+Enter schalten auch um; --fullscreen "
+                                 "in der Befehlszeile (Steams Startoptionen) startet es immer im Vollbild.",
                                  settings.fullscreen));
 #endif
-  page.settings.push_back(Switch(
+  data_page.settings.push_back(Switch(
       "auto_backup", "Back up saves", "Spielst\xC3\xA4nde sichern",
       "When a game starts and ends and every 60 minutes while it runs, a copy of each of its saves that "
       "changed (about 100 KB each; the newest 10 stay). RT on a card shows them and puts one back.\n"
       "Also once a day a copy of the whole data folder (saves, figures, profiles, achievements) in "
       "Backups/Daily, the last 30 days (about 20 MB a day on a memory card).",
-      "Beim Start und Ende eines Spiels und alle 60 Minuten w\xC3\xA4hrend es l\xC3\xA4uft eine Kopie jedes "
+      "Beim Start und Ende eines Spiels und alle 60 Minuten, w\xC3\xA4hrend es l\xC3\xA4uft, eine Kopie jedes "
       "Spielstands, der sich ge\xC3\xA4ndert hat (je etwa 100 KB; die neuesten 10 bleiben). RT auf einer "
       "Karte zeigt sie und holt einen zur\xC3\xBC" "ck.\n"
       "Au\xC3\x9F" "erdem einmal am Tag eine Kopie des ganzen Datenordners (Spielst\xC3\xA4nde, Figuren, Profile, "
@@ -285,7 +350,7 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                    "where it is.";
   folder.help_de = "Wo deine Spiele liegen und wohin neue kommen. Core of Light findet die Spiele in diesem Ordner und "
                    "seinen Unterordnern, mit ihrer Disc, auch von einem anderen PC dorthin kopierte (ein anderes "
-                   "Laufwerk, ein Netzlaufwerk, ein Linux-Ordner, wenn er mit Proton l\xC3\xA4uft). Ein woanders "
+                   "Laufwerk, ein Netzlaufwerk, ein Linux-Ordner, wenn es mit Proton l\xC3\xA4uft). Ein woanders "
                    "installiertes Spiel bleibt, wo es ist.";
 #ifdef __ANDROID__
   folder.help_en = "Where the games' discs are and where new ones go: the install folder's Games at first. The launcher "
@@ -301,13 +366,13 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
     GamesFolderLabels(en, de);
     folder.options = {{"", en, de}};
   }
-  page.settings.push_back(std::move(folder));
+  data_page.settings.push_back(std::move(folder));
   // A button: the data folder (data_move.h), picked in the same folder browser and moved there with
   // everything in it.
   GameSetting data;
   data.cvar = "choose_data_dir";
   data.en = "Data folder";
-  data.de = "Spieldaten-Ordner";
+  data.de = "Ordner f\xC3\xBCr Spielst\xC3\xA4nde und Figuren";
   data.help_en = "Where the games keep your saves, achievements and figures, and where the launcher keeps "
                  "its profiles and settings: one folder for all six games. Picking another one moves "
                  "everything there; the old folder is deleted only when you say so.";
@@ -328,7 +393,7 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
     DataFolderLabels(en, de);
     data.options = {{"", en, de}};
   }
-  page.settings.push_back(std::move(data));
+  data_page.settings.push_back(std::move(data));
 #ifndef __ANDROID__
   // A button: portable data on or off (#47), the data folder and the games folder next to the
   // launcher (skylanders-portal data_folder.h PortableFolder), moved there or back. Not the ZIP
@@ -336,7 +401,7 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
   GameSetting portable;
   portable.cvar = "portable_data";
   portable.en = "Portable data (USB stick)";
-  portable.de = "Spieldaten mitnehmen (USB-Stick)";
+  portable.de = "Spielst\xC3\xA4nde mitnehmen (USB-Stick)";
   portable.help_en = "For a stick or a drive that goes from PC to PC: your saves, achievements, figures, profiles "
                      "and settings move into a Skylanders folder next to Core of Light, and new games go into a "
                      "Games folder there. Any PC, any drive letter. Games already set up somewhere else stay "
@@ -354,7 +419,7 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
     PortableDataLabels(en, de);
     portable.options = {{"", en, de}};
   }
-  page.settings.push_back(std::move(portable));
+  data_page.settings.push_back(std::move(portable));
 #endif
   // Two buttons: everything that's the player's into one file on the desktop, and back on a new PC
   // (data_transfer.h, #40).
@@ -362,15 +427,15 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
   export_data.cvar = "export_data";
   export_data.en = "Export my data";
   export_data.de = "Meine Daten exportieren";
-  export_data.help_en = "For a new PC: your figures, saves (with their copies), achievements, profiles, the "
+  export_data.help_en = "For a new PC: your figures, saves (with their backups), achievements, profiles, the "
                         "launcher's settings and each game's settings in one file on the desktop. Not in it: the "
-                        "games (set them up from your discs again) and the pictures and HD packs (they come again).";
-  export_data.help_de = "F\xC3\xBCr einen neuen PC: deine Figuren, Spielst\xC3\xA4nde (mit ihren Kopien), Erfolge, "
+                        "games (set them up from your discs again), the pictures (the games make them again) and HD packs.";
+  export_data.help_de = "F\xC3\xBCr einen neuen PC: deine Figuren, Spielst\xC3\xA4nde (mit Sicherungen), Erfolge, "
                         "Profile, die Einstellungen von Core of Light und jedes Spiels in einer Datei auf dem Desktop. Nicht "
-                        "drin: die Spiele (richte sie wieder von deinen Discs ein) und die Bilder und HD-Pakete "
-                        "(die kommen wieder).";
+                        "drin: die Spiele (richte sie wieder von deinen Discs ein), die Bilder (machen die Spiele neu) "
+                        "und HD-Pakete.";
   export_data.type = "action";
-  export_data.options = {{"", "To the desktop", "Auf den Desktop"}};
+  export_data.options = {{"", "Save to desktop", "Auf den Desktop"}};
 #ifdef __ANDROID__
   // The "desktop" is the Download folder there (android_jni.cpp sets XDG_DESKTOP_DIR).
   export_data.help_en = "For a new device: your figures, saves (with their copies), achievements, profiles, the "
@@ -382,7 +447,7 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                         "Bilder (die kommen wieder).";
   export_data.options = {{"", "To Download", "In den Download-Ordner"}};
 #endif
-  page.settings.push_back(std::move(export_data));
+  data_page.settings.push_back(std::move(export_data));
   // A button: one game's saves into a file (#161: a save for a friend, or for the Deck); the game and
   // the figures are picked next (LauncherUi::DrawExportGame).
   GameSetting export_game;
@@ -406,111 +471,24 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                         "Spielst\xC3\xA4nde des Spiels erst gesichert und dann ersetzt.";
 #endif
   export_game.type = "action";
-  export_game.options = {{"", "Choose the game", "Spiel w\xC3\xA4hlen"}};
-  page.settings.push_back(std::move(export_game));
+  export_game.options = {{"", "Choose game", "Spiel w\xC3\xA4hlen"}};
+  data_page.settings.push_back(std::move(export_game));
   GameSetting import_data;
   import_data.cvar = "import_data";
   import_data.en = "Import my data";
   import_data.de = "Meine Daten importieren";
-  import_data.help_en = "Pick the file from \"Export my data\". What's already here stays: nothing is overwritten. "
-                        "Only when a game has settings of its own here already, you're asked whether the file's "
-                        "replace them. A file from \"Share one game's saves\" replaces that game's saves, after "
-                        "you say so; yours are copied into the backups first.";
-  import_data.help_de = "W\xC3\xA4hle die Datei aus \xE2\x80\x9EMeine Daten exportieren\xE2\x80\x9C. Was schon da "
-                        "ist, bleibt: Nichts wird \xC3\xBC" "berschrieben. Nur wenn ein Spiel hier schon eigene "
-                        "Einstellungen hat, wirst du gefragt, ob die aus der Datei sie ersetzen. Eine Datei aus "
+  import_data.help_en = "Pick the file from \"Export my data\". Saves that are already here stay. When your settings or "
+                        "Skylanders differ from the file's, you're asked whether to replace them; Skylanders are "
+                        "copied into the backups first. A file from \"Share one game's saves\" replaces that game's saves, once "
+                        "you agree; yours are copied into the backups first.";
+  import_data.help_de = "W\xC3\xA4hle die Datei aus \xE2\x80\x9EMeine Daten exportieren\xE2\x80\x9C. Spielst\xC3\xA4nde, "
+                        "die schon da sind, bleiben. Sind Einstellungen oder Skylander hier anders als in der Datei, "
+                        "wirst du gefragt, ob sie ersetzt werden; Skylander werden vorher gesichert. Eine Datei aus "
                         "\xE2\x80\x9ESpielst\xC3\xA4nde eines Spiels teilen\xE2\x80\x9C ersetzt die Spielst\xC3\xA4nde "
                         "dieses Spiels, wenn du es sagst; deine werden vorher gesichert.";
   import_data.type = "action";
-  import_data.options = {{"", "Choose the file", "Datei w\xC3\xA4hlen"}};
-  page.settings.push_back(std::move(import_data));
-#ifndef __ANDROID__
-  // A button: Imaginators figures from a folder (figure_import.h, #34), checked by the game itself.
-  GameSetting import;
-  import.cvar = "import_im_figures";
-  import.en = "Import Imaginators figures";
-  import.de = "Imaginators-Figuren importieren";
-  import.help_en = "Imaginators' own toys (senseis, creation crystals, chests) can't be made, only copied from "
-                   "real figures. Pick a folder with such figure files (subfolders count too): Imaginators "
-                   "checks each one itself, and only the ones it accepts are added to your figures (with their "
-                   "file names). A figure you have already stays as it is.";
-  import.help_de = "Die eigenen Spielzeuge von Imaginators (Sensei, Kristalle, Truhen) lassen sich nicht "
-                   "erstellen, nur von echten Figuren kopieren. W\xC3\xA4hle einen Ordner mit solchen "
-                   "Figurendateien (Unterordner z\xC3\xA4hlen mit): Imaginators pr\xC3\xBC" "ft jede selbst, und nur "
-                   "die, die es annimmt, kommen zu deinen Figuren (mit ihrem Dateinamen). Eine Figur, die du "
-                   "schon hast, bleibt, wie sie ist.";
-  import.type = "action";
-  import.options = {{"", "Choose a folder", "Ordner w\xC3\xA4hlen"}};
-  page.settings.push_back(std::move(import));
-  // A button: Imaginators in another language from its PS3 disc (language_import.h; the owner's
-  // wish, 2026-10-25); its value says which one it speaks (LauncherUi::LanguageLabel).
-  GameSetting im_language;
-  im_language.cvar = "im_language";
-  im_language.en = "Imaginators language";
-  im_language.de = "Imaginators-Sprache";
-  im_language.help_en = "The European Xbox 360 discs of Imaginators speak two languages each: Spanish and Italian, or "
-                        "French and Dutch. Your PS3 disc of the game has more: pick English, German or French, then "
-                        "the PS3 disc (a decrypted .iso or its unpacked folder), and the launcher puts that "
-                        "language's texts, voices and movies into your Imaginators. About a minute; your saves "
-                        "stay. The disc's own languages come back here too.";
-  im_language.help_de = "Die europ\xC3\xA4ischen Xbox-360-Discs von Imaginators sprechen je zwei Sprachen: Spanisch "
-                        "und Italienisch oder Franz\xC3\xB6sisch und Niederl\xC3\xA4ndisch. Deine PS3-Disc des Spiels "
-                        "hat mehr: w\xC3\xA4hle Englisch, Deutsch oder Franz\xC3\xB6sisch, "
-                        "dann die PS3-Disc (eine entschl\xC3\xBCsselte .iso oder ihren entpackten Ordner), und Core of Light "
-                        "bringt Texte, Stimmen und Filme dieser Sprache in dein Imaginators. Etwa eine Minute; "
-                        "Spielst\xC3\xA4nde bleiben. Hier kommen auch die Sprachen der Disc zur\xC3\xBC" "ck.";
-  im_language.type = "action";
-  im_language.options = {{"", "Choose", "W\xC3\xA4hlen"}};
-  page.settings.push_back(std::move(im_language));
-  // SuperChargers in another language from another Xbox 360 disc of the game (#77): its value says
-  // which one it speaks and in whose place (LauncherUi::LanguageLabel).
-  GameSetting sc_language;
-  sc_language.cvar = "sc_language";
-  sc_language.en = "SuperChargers language";
-  sc_language.de = "SuperChargers-Sprache";
-  sc_language.help_en = "Each European disc of SuperChargers speaks two of its six languages. Another Xbox 360 disc of "
-                        "the game has others, also one that can't run here itself (another build): pick the language, "
-                        "then that disc (its .iso or unpacked folder), and the launcher puts its texts, voices and movies "
-                        "into your SuperChargers, in place of one of its two languages. A few minutes, and about 2.5 GB "
-                        "for a copy of your disc's own movies; your saves stay. The disc's own languages come back here "
-                        "too.";
-  sc_language.help_de = "Jede europ\xC3\xA4ische Disc von SuperChargers spricht zwei seiner sechs Sprachen. Eine andere "
-                        "Xbox-360-Disc des Spiels hat andere, auch eine, die hier selbst nicht l\xC3\xA4uft (ein anderer "
-                        "Build): w\xC3\xA4hle die Sprache, dann diese Disc (ihre .iso oder ihren entpackten Ordner), und "
-                        "Core of Light bringt Texte, Stimmen und Filme in dein SuperChargers, anstelle einer seiner zwei "
-                        "Sprachen. Ein paar Minuten und etwa 2,5 GB f\xC3\xBCr eine Kopie der Filme deiner Disc; "
-                        "Spielst\xC3\xA4nde bleiben. Hier kommen auch die Sprachen der Disc zur\xC3\xBC" "ck.";
-  sc_language.type = "action";
-  sc_language.options = {{"", "Choose", "W\xC3\xA4hlen"}};
-  page.settings.push_back(std::move(sc_language));
-  // The Wii U figures from the player's own Wii U game (wiiu_figures.h, #56): SkyP4tcher's converters; the value says
-  // whether they are in (LauncherUi::WiiuLabel), pressing again takes them out. Linux too since #173 (its own package).
-  const std::string converter_size = WiiuFigures::PackageSize();
-  for (const bool sc : {true, false}) {
-    if (!WiiuFigures::Supported()) break;  // no package for this platform (arm64 Linux): no rows
-    GameSetting wiiu;
-    wiiu.cvar = sc ? "sc_wiiu" : "im_wiiu";
-    wiiu.en = sc ? "SuperChargers: Wii U figures" : "Imaginators: Wii U figures";
-    wiiu.de = sc ? "SuperChargers: Wii-U-Figuren" : "Imaginators: Wii-U-Figuren";
-    wiiu.help_en = std::string("The Wii U version of ") + (sc ? "SuperChargers" : "Imaginators") +
-                   " has Nintendo figures the Xbox 360 one lacks. Pick your own Wii U game, Cemu's .wua as it is or "
-                   "the extracted folder, and SkyP4tcher's converter puts them into your Xbox 360 game (the portal menu shows them under "
-                   "Nintendo). The converter is downloaded once (" + converter_size +
-                   "); the conversion takes a few minutes. Your "
-                   "game's original files are kept, and pressing here again puts them back.";
-    wiiu.help_de = std::string("Die Wii-U-Version von ") + (sc ? "SuperChargers" : "Imaginators") +
-                   " hat Nintendo-Figuren, die der Xbox-360-Version fehlen. W\xC3\xA4hle dein eigenes Wii-U-Spiel, "
-                   "Cemus .wua, wie sie ist, oder den entpackten Ordner, und SkyP4tchers Konverter bringt sie in dein "
-                   "Xbox-360-Spiel (das "
-                   "Portalmen\xC3\xBC zeigt sie unter Nintendo). Der Konverter wird einmal geladen (" + converter_size +
-                   "); die "
-                   "Umwandlung dauert ein paar Minuten. Die Originaldateien des Spiels bleiben aufgehoben, und ein "
-                   "erneuter Druck hier legt sie zur\xC3\xBC" "ck.";
-    wiiu.type = "action";
-    wiiu.options = {{"", "Add", "Hinzuf\xC3\xBCgen"}};
-    page.settings.push_back(std::move(wiiu));
-  }
-#endif
+  import_data.options = {{"", "Choose file", "Datei w\xC3\xA4hlen"}};
+  data_page.settings.push_back(std::move(import_data));
 #ifdef __ANDROID__
   // A button: the games' graphics driver (drivers.h), picked in LauncherUi::DrawDriverPicker.
   GameSetting driver;
@@ -560,10 +538,10 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
   page.settings.push_back(std::move(lossless));
 #endif
   // The games' updates without asking (#27, the owner's wish: on unless someone wants to keep a version).
-  page.settings.push_back(Switch(
-      "auto_update_games", "Update games by themselves", "Spiele automatisch aktualisieren",
+  help_page.settings.push_back(Switch(
+      "auto_update_games", "Update games automatically", "Spiele automatisch aktualisieren",
       "On: a game's new version, found by the daily check, is installed right away, one game after the "
-      "other (a running game first ends).\nOff: the update waits on the game's card until you pick it.",
+      "other (a running one after you close it).\nOff: the update waits on the game's card until you pick it.",
       "An: Die neue Version eines Spiels, gefunden bei der t\xC3\xA4glichen Suche, wird gleich installiert, "
       "ein Spiel nach dem anderen (ein laufendes erst nach dem Beenden).\nAus: Das Update wartet auf der "
       "Karte des Spiels, bis du es w\xC3\xA4hlst.",
@@ -580,7 +558,7 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                     "Update eines Spiels steht auf seiner Karte.";
   updates.type = "action";
   updates.options = {{"", "Check now", "Jetzt suchen"}};
-  page.settings.push_back(std::move(updates));
+  help_page.settings.push_back(std::move(updates));
   // A button: the report (problem_report.h), made by the launcher when A is pressed on it.
   GameSetting report;
   report.cvar = "report_problem";
@@ -588,12 +566,12 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
   report.de = "Problem melden";
   report.help_en = "Packs the latest logs and settings of every game, of their setups and of the launcher, "
                    "and a few facts about this PC (Windows, processor, memory, graphics card), into one text "
-                   "file on the desktop. Your Windows user name and the computer's name are taken out. Send it "
-                   "along with what happened.";
+                   "file on the desktop. Your Windows user name, the computer's name and the names of your folders "
+                   "are taken out. Send it along with what happened.";
   report.help_de = "Packt die letzten Logs und Einstellungen aller Spiele, ihrer Setups und von Core of Light sowie "
                    "ein paar Angaben zum PC (Windows, Prozessor, Arbeitsspeicher, Grafikkarte) in eine "
-                   "Textdatei auf dem Desktop. Dein Windows-Benutzername und der Name des PCs werden "
-                   "entfernt. Schick sie mit und schreib dazu, was passiert ist.";
+                   "Textdatei auf dem Desktop. Dein Windows-Benutzername, der Name des PCs und die Namen deiner "
+                   "Ordner werden entfernt. Schick sie mit und schreib dazu, was passiert ist.";
 #ifdef __ANDROID__
   report.help_en = "Packs the latest logs and settings of every game and of the launcher, and a few facts about this "
                    "device, into one text file in the Download folder. Send it along with what happened.";
@@ -602,9 +580,12 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
                    "passiert ist.";
 #endif
   report.type = "action";
-  report.options = {{"", "Make the report", "Bericht erstellen"}};
-  page.settings.push_back(report);
+  report.options = {{"", "Create report", "Bericht erstellen"}};
+  help_page.settings.insert(help_page.settings.begin(), std::move(report));  // what this tab is opened for
   out->pages.push_back(std::move(page));
+  out->pages.push_back(std::move(data_page));
+  out->pages.push_back(std::move(help_page));
+  out->pages.push_back(SharedGraphicsPage(games));
   // The controllers (#35, the owner's idea: a click on a pad at the top): the vibration strength per
   // player, the same setting as each game's F4 > Controller, set here once for all games.
   GameSettingsPage pads{"Controller", "Controller", {}};
@@ -638,11 +619,11 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
     row.cvar = k.cvar;
     row.en = k.en;
     row.de = k.de;
-    row.help_en = "The key that plays this controller button, in all your games (each game's F4 > Keyboard "
-                  "is the same setting, for keys of its own).\n\nA (or a click), then the key you want. Esc keeps "
+    row.help_en = "The key for this controller button, in all your games (F4 > Keyboard in a game changes it "
+                  "for that game only).\n\nPress A (or click), then the key you want. Esc keeps "
                   "the old one, Delete puts the default back. Saving writes it into every game.";
-    row.help_de = "Die Taste, die diese Controller-Taste spielt, in allen deinen Spielen (F4 > Tastatur im Spiel "
-                  "ist dieselbe Einstellung, f\xC3\xBCr eigene Tasten eines Spiels).\n\nA (oder ein Klick), dann "
+    row.help_de = "Die Taste f\xC3\xBCr diese Controller-Taste, in allen deinen Spielen (F4 > Tastatur im Spiel "
+                  "\xC3\xA4ndert sie nur f\xC3\xBCr dieses Spiel).\n\nA (oder ein Klick), dann "
                   "die gew\xC3\xBCnschte Taste. Esc l\xC3\xA4sst die alte, Entf holt die Standardtaste. Speichern "
                   "tr\xC3\xA4gt sie in jedes Spiel ein.";
     row.type = "key";
@@ -654,6 +635,123 @@ std::shared_ptr<GameSettings> HubSettingsPages(const HubSettings& settings,
   }
   out->pages.push_back(std::move(keyboard));
   return out;
+}
+
+GameSettingsPage OneGameRows(const std::string& key) {
+  GameSettingsPage page{"Language and figures", "Sprache und Figuren", {}};
+  const bool imaginators = key == "imaginators", superchargers = key == "superchargers";
+  if (!imaginators && !superchargers) return page;
+  // A button: Imaginators figures from a folder (figure_import.h, #34), checked by the game itself.
+  GameSetting import;
+  import.cvar = "import_im_figures";
+  import.en = "Import Imaginators figures";
+  import.de = "Imaginators-Figuren importieren";
+  import.help_en = "Imaginators' own toys (senseis, creation crystals, chests) can't be made, only copied from "
+                   "real figures. Pick a folder with such figure files (subfolders count too): Imaginators "
+                   "checks each one itself, and only the ones it accepts are added to your figures (with their "
+                   "file names). A figure you have already stays as it is.";
+  import.help_de = "Die eigenen Spielzeuge von Imaginators (Sensei, Kristalle, Truhen) lassen sich nicht "
+                   "erstellen, nur von echten Figuren kopieren. W\xC3\xA4hle einen Ordner mit solchen "
+                   "Figurendateien (Unterordner z\xC3\xA4hlen mit): Imaginators pr\xC3\xBC" "ft jede selbst, und nur "
+                   "die, die es annimmt, kommen zu deinen Figuren (mit ihrem Dateinamen). Eine Figur, die du "
+                   "schon hast, bleibt, wie sie ist.";
+  import.type = "action";
+  import.options = {{"", "Choose folder", "Ordner w\xC3\xA4hlen"}};
+  if (imaginators) page.settings.push_back(std::move(import));
+  // A button: Imaginators in another language from its PS3 disc (language_import.h; the owner's
+  // wish, 2026-10-25); its value says which one it speaks (LauncherUi::LanguageLabel).
+  GameSetting im_language;
+  im_language.cvar = "im_language";
+  im_language.en = "Imaginators language";
+  im_language.de = "Imaginators-Sprache";
+  im_language.help_en = "The European Xbox 360 discs of Imaginators speak two languages each: Spanish and Italian, or "
+                        "French and Dutch. Your PS3 disc of the game has more: pick English, German or French, then "
+                        "the PS3 disc (a decrypted .iso or its unpacked folder), and the launcher puts that "
+                        "language's texts, voices and movies into your Imaginators. About a minute; your saves "
+                        "stay. The disc's own languages come back here too.";
+  im_language.help_de = "Die europ\xC3\xA4ischen Xbox-360-Discs von Imaginators sprechen je zwei Sprachen: Spanisch "
+                        "und Italienisch oder Franz\xC3\xB6sisch und Niederl\xC3\xA4ndisch. Deine PS3-Disc des Spiels "
+                        "hat mehr: W\xC3\xA4hle Englisch, Deutsch oder Franz\xC3\xB6sisch, "
+                        "dann die PS3-Disc (eine entschl\xC3\xBCsselte .iso oder ihren entpackten Ordner), und Core of Light "
+                        "bringt Texte, Stimmen und Filme dieser Sprache in dein Imaginators. Etwa eine Minute; "
+                        "Spielst\xC3\xA4nde bleiben. Hier kommen auch die Sprachen der Disc zur\xC3\xBC" "ck.";
+  im_language.type = "action";
+  im_language.options = {{"", "Choose", "W\xC3\xA4hlen"}};
+  if (imaginators) page.settings.push_back(std::move(im_language));
+  // SuperChargers in another language from another Xbox 360 disc of the game (#77): its value says
+  // which one it speaks and in whose place (LauncherUi::LanguageLabel).
+  GameSetting sc_language;
+  sc_language.cvar = "sc_language";
+  sc_language.en = "SuperChargers language";
+  sc_language.de = "SuperChargers-Sprache";
+  sc_language.help_en = "Each European disc of SuperChargers speaks two of its six languages. Another Xbox 360 disc of "
+                        "the game has others, even one that can't run here itself (another build): pick the language, "
+                        "then that disc (its .iso or unpacked folder), and the launcher puts its texts, voices and movies "
+                        "into your SuperChargers, in place of one of its two languages. A few minutes, and about 2.5 GB "
+                        "for a copy of your disc's own movies; your saves stay. The disc's own languages come back here "
+                        "too.";
+  sc_language.help_de = "Jede europ\xC3\xA4ische Disc von SuperChargers spricht zwei seiner sechs Sprachen. Eine andere "
+                        "Xbox-360-Disc des Spiels hat andere, auch eine, die hier selbst nicht l\xC3\xA4uft (ein anderer "
+                        "Build): W\xC3\xA4hle die Sprache, dann diese Disc (ihre .iso oder ihren entpackten Ordner), und "
+                        "Core of Light bringt Texte, Stimmen und Filme in dein SuperChargers, anstelle einer seiner zwei "
+                        "Sprachen. Ein paar Minuten und etwa 2,5 GB f\xC3\xBCr eine Kopie der Filme deiner Disc; "
+                        "Spielst\xC3\xA4nde bleiben. Hier kommen auch die Sprachen der Disc zur\xC3\xBC" "ck.";
+  sc_language.type = "action";
+  sc_language.options = {{"", "Choose", "W\xC3\xA4hlen"}};
+  if (superchargers) page.settings.push_back(std::move(sc_language));
+  // The Wii U figures from the player's own Wii U game (wiiu_figures.h, #56): SkyP4tcher's converters; the value says
+  // whether they are in (LauncherUi::WiiuLabel), pressing again takes them out. Linux too since #173 (its own package).
+  const std::string converter_size = WiiuFigures::PackageSize();
+  for (const bool sc : {true, false}) {
+    if (!WiiuFigures::Supported()) break;  // no package for this platform (arm64 Linux): no rows
+    if (sc ? !superchargers : !imaginators) continue;
+    GameSetting wiiu;
+    wiiu.cvar = sc ? "sc_wiiu" : "im_wiiu";
+    wiiu.en = "Wii U figures";
+    wiiu.de = "Wii-U-Figuren";
+    wiiu.help_en = std::string("The Wii U version of ") + (sc ? "SuperChargers" : "Imaginators") +
+                   " has Nintendo figures the Xbox 360 one lacks. Pick your own Wii U game, Cemu's .wua as it is or "
+                   "the extracted folder, and SkyP4tcher's converter puts them into your Xbox 360 game (the portal menu shows them under "
+                   "Nintendo). The converter is downloaded once (" + converter_size +
+                   "); the conversion takes a few minutes. Your "
+                   "game's original files are kept, and pressing here again puts them back.";
+    wiiu.help_de = std::string("Die Wii-U-Version von ") + (sc ? "SuperChargers" : "Imaginators") +
+                   " hat Nintendo-Figuren, die der Xbox-360-Version fehlen. W\xC3\xA4hle dein eigenes Wii-U-Spiel, "
+                   "Cemus .wua, wie sie ist, oder den entpackten Ordner, und SkyP4tchers Konverter bringt sie in dein "
+                   "Xbox-360-Spiel (das "
+                   "Portal-Men\xC3\xBC zeigt sie unter Nintendo). Der Konverter wird einmal geladen (" + converter_size +
+                   "); die "
+                   "Umwandlung dauert ein paar Minuten. Die Originaldateien des Spiels bleiben aufgehoben, und noch "
+                   "einmal dr\xC3\xBC" "cken holt sie zur\xC3\xBC" "ck.";
+    wiiu.type = "action";
+    wiiu.options = {{"", "Add", "Hinzuf\xC3\xBCgen"}};
+    page.settings.push_back(std::move(wiiu));
+  }
+  // The packed Xbox 360 update from the player's own console (title_update_import.h); the value says whether one is in
+  // (LauncherUi::UpdateLabel), pressing again takes it out.
+  GameSetting update;
+  update.cvar = superchargers ? "import_sc_update" : "import_im_update";  // "import_*": its symbol (setting_look.h)
+  update.en = "Title update";
+  update.de = "Titel-Update";
+  update.help_en = std::string(superchargers ? "The Xbox 360 update of SuperChargers brings the Racing Action Pack tracks. "
+                                             : "The Xbox 360 update of Imaginators brings two levels, Cursed Tiki Temple "
+                                               "and Lost Imaginite Mines. ") +
+                   "It only works with the USA disc. Pick the packed update from your own console, one big file without "
+                   "an ending such as tu00000006_00000000, and it is checked and unpacked. With the update the game "
+                   "keeps saves of its own; your saves are copied over at the first start. Pressing here again takes the "
+                   "update out.";
+  update.help_de = std::string(superchargers ? "Das Xbox-360-Update von SuperChargers bringt die Strecken des Racing Action "
+                                               "Packs. "
+                                             : "Das Xbox-360-Update von Imaginators bringt zwei Level, Cursed Tiki Temple "
+                                               "und Lost Imaginite Mines. ") +
+                   "Es l\xC3\xA4uft nur mit der USA-Disc. W\xC3\xA4hle das gepackte Update von deiner eigenen Konsole, eine "
+                   "gro\xC3\x9F" "e Datei ohne Endung, etwa tu00000006_00000000: Sie wird gepr\xC3\xBC" "ft und entpackt. Mit "
+                   "dem Update hat das Spiel eigene Spielst\xC3\xA4nde; deine werden beim ersten Start kopiert. Noch einmal "
+                   "dr\xC3\xBC" "cken nimmt das Update heraus.";
+  update.type = "action";
+  update.options = {{"", "Choose file", "Datei w\xC3\xA4hlen"}};
+  page.settings.push_back(std::move(update));
+  return page;
 }
 
 }  // namespace coreoflight

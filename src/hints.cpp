@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+
 namespace coreoflight {
 namespace {
 
@@ -120,6 +121,22 @@ float KeyWidth(ImFont* font, float size, const char* key) {
 }
 
 }  // namespace
+
+bool KeyboardHintsShown() { return g_shown > 0.5f; }
+
+std::string ButtonText(const char* button, bool german, const char* key) {
+  if (!key) key = DefaultKey(button);
+  if (*key && KeyboardHintsShown()) return key;
+  if (g_pad == HintPad::kPlayStation && FaceButton(button)) {
+    switch (button[0]) {
+      case 'A': return german ? "Kreuz" : "Cross";
+      case 'B': return german ? "Kreis" : "Circle";
+      case 'X': return german ? "Quadrat" : "Square";
+      default: return german ? "Dreieck" : "Triangle";
+    }
+  }
+  return ShownButton(button);
+}
 
 void UpdateHintInput() {
   ImGuiIO& io = ImGui::GetIO();

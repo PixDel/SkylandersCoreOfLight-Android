@@ -1,5 +1,8 @@
 #include "ds3_games.h"
 
+#include "ds3_setup_error.h"
+#include "ds3_settings.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -111,7 +114,7 @@ const std::vector<Ds3Game>& Ds3Games() {
       {"ASP", "Spyro's Adventure", "Spyro's Adventure", 2011, "000400000004c000", "skylanders-3ds-ssa-windows", "ssa.exe",
        "Skylanders Spyros Adventure 3DS"},
       {"AG6", "Giants", "Giants", 2012, "00040000000a3500", "skylanders-3ds-giants-windows", "giants.exe",
-       "Skylanders Giants 3DS"},
+       "Skylanders Giants 3DS", true},
       {"BSF", "Swap Force", "Swap Force", 2013, "00040000000e7f00", "skylanders-3ds-sf-windows", "sf.exe",
        "Skylanders Swap Force 3DS"},
       {"BS9", "Trap Team", "Trap Team", 2014, "000400000013be00", "skylanders-3ds-tt-windows", "tt.exe",
@@ -162,18 +165,22 @@ std::optional<Ds3Dump> ReadDs3Dump(const fs::path& file) {
   // Flag 7 bit 2 (NoCrypto): a decrypted dump; an encrypted one needs the console's keys for the setup.
   dump.encrypted = (ncch[0x188 + 7] & 0x04) == 0;
   if (dump.encrypted) return dump;
-  // The icon: the ExeFS (offset at 0x1A0) has a file "icon", the SMDH.
+  // The pictures: the ExeFS (offset at 0x1A0) has a file "icon", the SMDH, and a file "banner" with the logo.
   const uint64_t exefs_at = ncch_at + uint64_t(Le32(ncch + 0x1A0)) * kMedia;
   unsigned char exefs[0x200];
   if (Le32(ncch + 0x1A0) == 0 || !ReadAt(in, exefs_at, exefs, sizeof(exefs))) return dump;
   for (int i = 0; i < 10; ++i) {
     const unsigned char* e = exefs + i * 16;
-    if (std::memcmp(e, "icon\0\0\0\0", 8) != 0) continue;
     const uint32_t offset = Le32(e + 8), size = Le32(e + 12);
-    if (size < 0x36C0 || size > 0x10000) break;
+    if (std::memcmp(e, "banner\0\0", 8) == 0 && size > 0x88 && size < 0x200000) {
+      std::vector<unsigned char> banner(size);
+      if (ReadAt(in, exefs_at + 0x200 + offset, banner.data(), size)) dump.logo = Ds3BannerLogo(banner);
+      continue;
+    }
+    if (std::memcmp(e, "icon\0\0\0\0", 8) != 0) continue;
+    if (size < 0x36C0 || size > 0x10000) continue;
     std::vector<unsigned char> smdh(size);
     if (ReadAt(in, exefs_at + 0x200 + offset, smdh.data(), size)) dump.icon = SmdhIcon(smdh);
-    break;
   }
   return dump;
 }
@@ -379,7 +386,8 @@ void Ds3Install::Start(size_t index, const Ds3Dump* dump_ptr, bool package, bool
       }
       s->setting_up = true;
       const fs::path exe = dest / game.exe, out = dest / "resources" / "game";
-      void* p = SpawnProcess(exe, {"--setup", PathUtf8(dump->file), "--out", PathUtf8(out)}, dest, true);
+      const fs::path said = dest / "setup_output.txt";  // what the setup says; its last line is the reason when it fails
+      void* p = SpawnProcess(exe, {"--setup", PathUtf8(dump->file), "--out", PathUtf8(out)}, dest, true, said);
       if (!p) return fail(german ? "Die Einrichtung lie\xC3\x9F sich nicht starten." : "The setup couldn't be started.");
       int64_t code = -1;
       while (IsProcessRunning(p, 200, &code)) {
@@ -391,12 +399,13 @@ void Ds3Install::Start(size_t index, const Ds3Dump* dump_ptr, bool package, bool
       CloseProcessHandle(p);
       s->setting_up = false;
       if (code != 0 || !Ds3SetUp(game)) {
-        return fail(german ? (dump->encrypted ? "Die Einrichtung hat nicht geklappt: der Dump ist verschl\xC3\xBCsselt, lege boot9.bin "
-                                                "deiner Konsole daneben."
-                                              : "Die Einrichtung hat nicht geklappt.")
-                           : (dump->encrypted ? "The setup didn't work: the dump is encrypted, put your console's boot9.bin next to it."
-                                              : "The setup didn't work."));
+        std::ifstream file(said, std::ios::binary);
+        const std::string output((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        HubLog("3DS: " + name + " setup ended with " + std::to_string(code) + ": " + Ds3SetupReason(output));
+        return fail(Ds3SetupProblem(output, dump->encrypted, german));
       }
+      std::error_code gone;
+      fs::remove(said, gone);
       HubLog("3DS: " + name + " set up from " + PathUtf8(dump->file));
     }
     s->ok = true;
@@ -453,7 +462,10 @@ void* StartDs3Game(const Ds3Dump& dump, bool german, std::string& error) {
   }
   const fs::path saves = Ds3SaveFolder(game);
   fs::create_directories(saves, ec);
+  // The package takes the console's language from RECOMP_LANGUAGE; set only for this start.
+  SetProcessVariable("RECOMP_LANGUAGE", std::to_string(Ds3Language(game, german)));
   void* process = SpawnProcess(exe, {"--save-dir=" + PathUtf8(saves)}, dir);
+  SetProcessVariable("RECOMP_LANGUAGE", "");
   if (!process) {
     error = german ? "Das Spiel lie\xC3\x9F sich nicht starten." : "The game couldn't be started.";
     return nullptr;

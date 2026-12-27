@@ -4,7 +4,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <functional>
+#include <iterator>
+#include <optional>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -116,10 +119,42 @@ fs::path PackageDir() { return LocalAppDataDir() / "CoreOfLight" / "wiiu-tools" 
 // Where a .wua's content/archives is unpacked for the converter (wua_unpack.h, #166). Gone again before a run's summary
 // shows; one a closed or crashed launcher left behind goes at the next start or take-out. True when it is gone.
 fs::path WuaScratch() { return LocalAppDataDir() / "CoreOfLight" / "wiiu-tools" / ".wua-game"; }
+// A scratch folder beside the .wua (WuaScratchFor) is noted here, so the next start or take-out can remove one that a
+// closed or crashed run left behind; only a folder of exactly that name is ever removed.
+constexpr const char* kBesideName = ".coreoflight-wua-unpack";
+fs::path WuaScratchNote() { return LocalAppDataDir() / "CoreOfLight" / "wiiu-tools" / "wua-scratch.txt"; }
 bool RemoveWuaScratch() {
   std::error_code ec;
   fs::remove_all(WuaScratch(), ec);
-  return !fs::exists(WuaScratch(), ec);
+  bool gone = !fs::exists(WuaScratch(), ec);
+  std::string noted;
+  {
+    std::ifstream note(WuaScratchNote());
+    std::getline(note, noted);
+  }
+  if (!noted.empty()) {
+    const fs::path beside = PathFromUtf8(noted);
+    if (beside.filename() == kBesideName) {
+      fs::remove_all(beside, ec);
+      gone = gone && !fs::exists(beside, ec);
+    }
+  }
+  if (gone) fs::remove(WuaScratchNote(), ec);
+  return gone;
+}
+// Where a .wua is unpacked: beside it when its drive has more free room than the launcher's folder (#191: 19 GB of
+// Imaginators archives, 12 GB free on C:, 225 GB on the .wua's drive), else in the launcher's folder.
+fs::path WuaScratchFor(const fs::path& wua) {
+  std::error_code ec, ec2;
+  const fs::path own = WuaScratch();
+  fs::create_directories(own.parent_path(), ec);
+  const fs::space_info own_room = fs::space(own.parent_path(), ec);
+  const fs::space_info beside_room = fs::space(wua.parent_path(), ec2);
+  if (ec2 || (!ec && beside_room.available <= own_room.available)) return own;
+  const fs::path beside = wua.parent_path() / kBesideName;
+  std::ofstream note(WuaScratchNote(), std::ios::trunc);
+  note << PathUtf8(beside) << "\n";
+  return beside;
 }
 
 // Runs `work` while a second thread moves the progress from `from` by `span` times `part` (0..1) every 200 ms and calls
@@ -163,7 +198,7 @@ bool EnsurePackage(WiiuFigures::Shared& s, bool german, std::string& error) {
     if (!local.empty()) {
       fs::copy_file(PathFromUtf8(local), zip, fs::copy_options::overwrite_existing, ec);
     } else if (Offline()) {
-      error = german ? "Offline: der Wii-U-Konverter wird nicht geladen." : "Offline: the Wii U converter isn't downloaded.";
+      error = german ? "Offline: Der Wii-U-Konverter wird nicht geladen." : "Offline: the Wii U converter isn't downloaded.";
       return false;
     } else {
       std::atomic<float> got{0.0f};
@@ -438,6 +473,31 @@ bool WiiuFigures::LooksLikeWiiuGame(const fs::path& folder) {
          folder.filename() == "archives";
 }
 
+const WiiuFigures::Changes::File* WiiuFigures::Changes::Find(const std::string& path) const {
+  for (const File& file : files) {
+    if (file.path == path) return &file;
+  }
+  return nullptr;
+}
+
+bool WiiuFigures::Changes::Wrote(const std::string& path, const fs::path& file) const {
+  const File* changed = Find(path);
+  return changed && !changed->new_sha256.empty() && Sha256FileHex(file) == changed->new_sha256;
+}
+
+WiiuFigures::Changes WiiuFigures::ChangesIn(const fs::path& rom) {
+  Changes changes;
+  const fs::path game = rom.parent_path();
+  for (WiiuFigures::Game g : {Game::kSuperChargers, Game::kImaginators}) {
+    const fs::path backup = game / ToolFor(g).backup;
+    std::ifstream in(backup / "manifest.json", std::ios::binary);
+    if (!in) continue;
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    ParseWiiuManifest(text, backup, changes.files);
+  }
+  return changes;
+}
+
 bool WiiuFigures::Installed(const fs::path& rom) {
   std::error_code ec;
   const fs::path game = rom.parent_path();
@@ -509,6 +569,41 @@ int WiiuFigures::SelfCheck() {
   return failed ? 1 : 0;
 }
 
+#ifndef _WIN32
+// Core of Light #173 (a player's report, 0.6.0-beta.3 on a Steam Deck): SkyP4tcher's tools want the game's Windows
+// name, <game>recompiled.exe, in the game folder. superpatcher stopped with "superchargersrecompiled.exe not found in
+// ...: give the Core of Light SuperChargers folder" although the folder was right. Both tools only read that file, to
+// see whether the build takes its memory slot sizes from the .toml (the Linux binaries do: superpatcher's
+// hero_data_slot_size, imagipatcher's heap marks), and then write the .toml. So while a tool runs, a link with the
+// Windows name points at the Linux binary; it goes afterwards, and only a link this made.
+class WindowsNameLink {
+ public:
+  WindowsNameLink(const fs::path& dir, WiiuFigures::Game game) {
+    const std::string name =
+        game == WiiuFigures::Game::kImaginators ? "imaginatorsrecompiled" : "superchargersrecompiled";
+    std::error_code ec;
+    if (!fs::is_regular_file(dir / name, ec)) return;
+    const fs::path link = dir / (name + ".exe");
+    if (fs::symlink_status(link, ec).type() != fs::file_type::not_found) return;  // something there already: leave it
+    fs::create_symlink(name, link, ec);  // relative, so the folder can move
+    if (ec) {
+      HubWarn("wiiu figures: no " + name + ".exe link for the converter: " + ec.message());
+      return;
+    }
+    link_ = link;
+  }
+  ~WindowsNameLink() {
+    std::error_code ec;
+    if (!link_.empty() && fs::is_symlink(fs::symlink_status(link_, ec))) fs::remove(link_, ec);
+  }
+  WindowsNameLink(const WindowsNameLink&) = delete;
+  WindowsNameLink& operator=(const WindowsNameLink&) = delete;
+
+ private:
+  fs::path link_;
+};
+#endif
+
 void WiiuFigures::Start(Game game, const fs::path& wiiu, const fs::path& rom, const fs::path& exe_dir, bool german) {
   shared_ = std::make_shared<Shared>();
   std::thread([s = shared_, game, wiiu, rom, exe_dir, german] {
@@ -525,13 +620,18 @@ void WiiuFigures::Start(Game game, const fs::path& wiiu, const fs::path& rom, co
                                      PathUtf8(WuaScratch()) + ")."
                                : "An old scratch folder can't be removed (" + PathUtf8(WuaScratch()) + ").");
     }
-    const fs::path scratch = WuaScratch();
+    const fs::path scratch = IsWuaFile(wiiu) ? WuaScratchFor(wiiu) : WuaScratch();
     auto end = [&](std::string summary) {
       RemoveWuaScratch();
       Finish(*s, std::move(summary));
     };
     std::string error;
     if (!EnsurePackage(*s, german, error)) return Finish(*s, error);
+    // The title update's own package list back first (ImaginatorsRecomp #19); it gets the new conversion's below.
+    if (!UndoWiiuUpdateList(rom)) {
+      return end(german ? std::string(tool.name_de) + " l\xC3\xA4sst sich gerade nicht \xC3\xA4ndern (l\xC3\xA4uft es noch?)."
+                        : std::string(tool.name_en) + " can't be changed right now (is it still running?).");
+    }
     fs::path source = wiiu;
     float tool_from = 0.3f;
     if (IsWuaFile(wiiu)) {
@@ -588,6 +688,9 @@ void WiiuFigures::Start(Game game, const fs::path& wiiu, const fs::path& rom, co
     }
     SetStep(*s, german ? "Wandle deine Wii-U-Dateien um (ein paar Minuten)" : "Converting your Wii U files (a few minutes)");
     ToolOutput out{*s, tool_from, 0.99f, {}};
+#ifndef _WIN32
+    const WindowsNameLink windows_name(exe_dir, game);
+#endif
     int code = RunPython(args, std::ref(out));
     if (code > 0 && !imported.empty()) {
       // A Wii U game without that language (its files missing): converted as before, with the disc's languages only.
@@ -597,7 +700,19 @@ void WiiuFigures::Start(Game game, const fs::path& wiiu, const fs::path& rom, co
       code = RunPython(args, std::ref(out));
     }
     if (code != 0) {
-      const std::string why = LastLine(out);
+      std::string why = LastLine(out);
+      // The converter reads some of the game's archives through others: with only a part of the game's files in the
+      // folder it stops on a nonsense offset or a missing file (Core of Light #273, a player who had left files out to
+      // save space).
+      for (const char* sign : {"struct.error", "FileNotFoundError", "KeyError"}) {
+        if (code < 0 || why.find(sign) == std::string::npos) continue;
+        HubWarn("Wii U figures: " + why);
+        why = german ? "In deinem Wii-U-Spiel fehlen wohl Dateien. Nimm das ganze Spiel, am einfachsten die .wua so, wie sie ist. (" +
+                           why + ")"
+                     : "Your Wii U game seems to be missing files. Use the complete game, the easiest is the .wua as it is. (" +
+                           why + ")";
+        break;
+      }
       // A stop half way is undone by the take-out button: the tool wrote its manifest before each change.
       return end((german ? "Das ging nicht: " : "That didn't work: ") +
                  (code == -2   ? std::string(german ? "Der Konverter wurde beendet (zu wenig Speicher?)."
@@ -609,8 +724,13 @@ void WiiuFigures::Start(Game game, const fs::path& wiiu, const fs::path& rom, co
       const int texts = PointWiiuTextAtImport(rom);
       HubLog("Wii U figures: " + std::to_string(texts) + " text(s) in " + imported);
     }
-    end(german ? std::string("Die Wii-U-Figuren sind in ") + tool.name_de + ": im Portalmen\xC3\xBC unter Nintendo."
-               : std::string("The Wii U figures are in ") + tool.name_en + ": in the portal menu under Nintendo.");
+    // A title update reads its own package list: it gets the Wii U characters' entries too (ImaginatorsRecomp #19).
+    // If that fails (the game running), the next start from here does it.
+    const bool update_list = SyncWiiuUpdateList(rom) >= 0;
+    end(german ? std::string("Die Wii-U-Figuren sind in ") + tool.name_de + ": im Portal-Men\xC3\xBC unter Nintendo." +
+                     (update_list ? "" : " Das Titel-Update bekommt sie beim n\xC3\xA4" "chsten Start von hier.")
+               : std::string("The Wii U figures are in ") + tool.name_en + ": in the portal menu under Nintendo." +
+                     (update_list ? "" : " The title update gets them the next time you start the game from here."));
   }).detach();
 }
 
@@ -631,6 +751,11 @@ void WiiuFigures::StartRestore(Game game, const fs::path& rom, const fs::path& e
       return Finish(*s, german ? "Imaginators l\xC3\xA4sst sich gerade nicht \xC3\xA4ndern (l\xC3\xA4uft es noch?)."
                                : "Imaginators can't be changed right now (is it still running?).");
     }
+    // The title update's own package list back too (ImaginatorsRecomp #19): it names the Wii U characters' files.
+    if (!UndoWiiuUpdateList(rom)) {
+      return Finish(*s, german ? std::string(tool.name_de) + " l\xC3\xA4sst sich gerade nicht \xC3\xA4ndern (l\xC3\xA4uft es noch?)."
+                               : std::string(tool.name_en) + " can't be changed right now (is it still running?).");
+    }
     SetStep(*s, german ? "Lege die Originaldateien zur\xC3\xBC" "ck" : "Putting the original files back");
     ToolOutput out{*s, 0.3f, 0.99f, {}};
     bool kept = false;
@@ -647,7 +772,7 @@ void WiiuFigures::StartRestore(Game game, const fs::path& rom, const fs::path& e
     Finish(*s, german ? std::string(tool.name_de) + " ist wieder wie vorher." +
                             (kept ? " Was ein Update seitdem ersetzt hat, bleibt so (coreoflight.log)." : "")
                       : std::string(tool.name_en) + " is back as it was." +
-                            (kept ? " What an update replaced since stays as it is (coreoflight.log)." : ""));
+                            (kept ? " Files an update has replaced since then stay as they are (see coreoflight.log)." : ""));
   }).detach();
 }
 

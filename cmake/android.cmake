@@ -40,15 +40,25 @@ target_include_directories(skylanders_alchemy PUBLIC ${PORTAL_DIR}/src)
 target_include_directories(skylanders_alchemy PRIVATE ${SKYLANDERS_STB_DIR})
 target_compile_features(skylanders_alchemy PUBLIC cxx_std_23)
 
-# The figure files, with the bundled AES-128 and MD5 (no SKYLANDERS_PORTAL_CRYPTO_* define).
+# The figure files (the list as SKYLANDERS_PORTAL_FIGURE_SOURCES in its CMakeLists), with the bundled AES-128 and MD5 (no SKYLANDERS_PORTAL_CRYPTO_* define).
 add_library(skylanders_portal_figures STATIC
   ${PORTAL_DIR}/src/portal/data_folder.cpp
+  ${PORTAL_DIR}/src/portal/edited_figures.cpp
   ${PORTAL_DIR}/src/portal/figure_catalog.cpp
   ${PORTAL_DIR}/src/portal/figure_crypto.cpp
+  ${PORTAL_DIR}/src/portal/figure_edit.cpp
   ${PORTAL_DIR}/src/portal/figure_file.cpp
   ${PORTAL_DIR}/src/portal/figure_info.cpp
   ${PORTAL_DIR}/src/portal/figure_stats.cpp
+  ${PORTAL_DIR}/src/portal/figure_wish.cpp
+  ${PORTAL_DIR}/src/portal/figures_folder_use.cpp
   ${PORTAL_DIR}/src/portal/menu_favourites.cpp
+  ${PORTAL_DIR}/src/portal/one_copy.cpp
+  ${PORTAL_DIR}/src/portal/save_area.cpp
+  ${PORTAL_DIR}/src/portal/shared_files.cpp
+  ${PORTAL_DIR}/src/portal/shared_progress.cpp
+  ${PORTAL_DIR}/src/portal/soul_gem_cache.cpp
+  ${PORTAL_DIR}/src/portal/soul_gem_view.cpp
   ${PORTAL_DIR}/src/portal/trap_villain.cpp
   ${COREOFLIGHT_ANDROID_DIR}/third_party/aes_128/aes.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/android/md5_buffer.c
@@ -63,6 +73,7 @@ macro(coreoflight_android_target)
     ${COREOFLIGHT_SOURCES}
     ${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
     ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/ui_pictures.cpp
     src/android/android_jni.cpp
     ${ZARCHIVE_DIR}/src/sha_256.c
   )

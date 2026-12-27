@@ -120,6 +120,10 @@ inline GenericPad g_generic_pads[16];
 // came (the frame thread sets them, the pad watch clears them when a device comes).
 inline std::atomic<bool> g_generic_rested[16][5] = {};
 inline std::mutex g_generic_mutex;  // the pad watch writes g_generic_pads, the frame copies it
+// One winmm joystick call at a time. The pad watch and the frame both asked winmm, at once and without a lock; launcher
+// crashes in winmm itself (#64) and in the heap (#118, #183, a co-op test), each with pads coming and going, point there
+// (suspected, not reproduced). Held for single calls only: the frame never waits for a whole look at 16 joysticks.
+inline std::mutex g_winmm_mutex;
 
 // The vendor and product ids of the XInput devices (from the raw input HID list).
 inline std::set<std::pair<unsigned long, unsigned long>> XInputVidPids() {
@@ -199,7 +203,11 @@ inline UsbPortalKind FindUsbPortal() {
 inline void FindGenericPads(bool xinput_connected) {
   const auto xinput = XInputVidPids();
   const bool wine = !WineVersion().empty();
-  const UINT n = std::min<UINT>(joyGetNumDevs(), 16);
+  UINT n = 0;
+  {
+    std::lock_guard winmm(g_winmm_mutex);
+    n = std::min<UINT>(joyGetNumDevs(), 16);
+  }
   GenericPad pads[16];
   {
     std::lock_guard lock(g_generic_mutex);
@@ -209,12 +217,16 @@ inline void FindGenericPads(bool xinput_connected) {
     GenericPad& pad = pads[id];
     JOYINFOEX info = {sizeof(info), JOY_RETURNALL};
     const bool was = pad.connected && !pad.skip;
-    pad.connected = id < n && joyGetPosEx(id, &info) == JOYERR_NOERROR;
-    if (!pad.connected) continue;
     JOYCAPSW caps = {};
+    bool has_caps = false;
+    {
+      std::lock_guard winmm(g_winmm_mutex);
+      pad.connected = id < n && joyGetPosEx(id, &info) == JOYERR_NOERROR;
+      if (pad.connected) has_caps = joyGetDevCapsW(id, &caps, sizeof(caps)) == JOYERR_NOERROR;
+    }
+    if (!pad.connected) continue;
     constexpr unsigned long kValve = 0x28DE, kMicrosoft = 0x045E;
-    pad.skip = joyGetDevCapsW(id, &caps, sizeof(caps)) != JOYERR_NOERROR ||
-               xinput.count({caps.wMid, caps.wPid}) != 0 || caps.wMid == kValve ||
+    pad.skip = !has_caps || xinput.count({caps.wMid, caps.wPid}) != 0 || caps.wMid == kValve ||
                (wine && (xinput_connected || caps.wMid == kMicrosoft));
     if (!pad.skip && !was) {
       char line[160];
@@ -279,10 +291,29 @@ inline void GenericPadsNow(GenericPad (&out)[16]) {
   std::copy(std::begin(g_generic_pads), std::end(g_generic_pads), out);
 }
 
+// A joystick's position for the frame. While the pad watch is in winmm (that can take a moment when a pad comes), the
+// position of the last call instead of a wait.
+inline bool JoystickNow(UINT id, JOYINFOEX& info) {
+  static std::mutex last_mutex;
+  static JOYINFOEX last[16] = {};
+  static bool there[16] = {};
+  std::unique_lock winmm(g_winmm_mutex, std::try_to_lock);
+  if (winmm.owns_lock()) {
+    const bool ok = joyGetPosEx(id, &info) == JOYERR_NOERROR;
+    std::lock_guard lock(last_mutex);
+    last[id] = info;
+    there[id] = ok;
+    return ok;
+  }
+  std::lock_guard lock(last_mutex);
+  if (there[id]) info = last[id];
+  return there[id];
+}
+
 // One generic pad's state as an XInput one, or false if it is gone.
 inline bool ReadGenericPad(UINT id, const GenericPad& pad, XINPUT_GAMEPAD& out) {
   JOYINFOEX info = {sizeof(info), JOY_RETURNALL};
-  if (joyGetPosEx(id, &info) != JOYERR_NOERROR) return false;
+  if (!JoystickNow(id, info)) return false;
   out = {};
   const DWORD b = info.dwButtons;
   auto on = [&](int bit, WORD mask) {
@@ -487,6 +518,25 @@ inline bool InputHeld(bool keys = true) {
     if (keys && (GetAsyncKeyState(key) & 0x8000)) return true;
   }
   return false;
+}
+
+// The co-op lobby's button during a hosted game: Back + LB on any controller (the games' own are back+start, back+x,
+// back+y, back+rb), or F10 (main.cpp ClaimLobbyKey keeps it from the game).
+inline bool LobbyKeyHeld() {
+  constexpr WORD kChord = XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_LEFT_SHOULDER;
+  for (DWORD pad = 0; PadGetState() && pad < XUSER_MAX_COUNT; ++pad) {
+    XINPUT_STATE state = {};
+    if (!g_pad_connected[pad] || PadGetState()(pad, &state) != ERROR_SUCCESS) continue;
+    if ((state.Gamepad.wButtons & kChord) == kChord) return true;
+  }
+  GenericPad generic[16];
+  GenericPadsNow(generic);
+  for (UINT id = 0; id < 16; ++id) {
+    if (!generic[id].connected || generic[id].skip) continue;
+    XINPUT_GAMEPAD g;
+    if (ReadGenericPad(id, generic[id], g) && (g.wButtons & kChord) == kChord) return true;
+  }
+  return (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
 }
 
 inline size_t ExtraPadCount() {

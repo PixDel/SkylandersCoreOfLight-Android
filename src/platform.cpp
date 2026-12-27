@@ -1,5 +1,7 @@
 #include "platform.h"
 
+#include "portal/system_locale.h"
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -20,6 +22,7 @@
 #endif
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -37,6 +40,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <system_error>
 #include <thread>
@@ -74,10 +78,14 @@ fs::path KnownWinFolder(REFKNOWNFOLDERID id) {
   return out;
 }
 #else
+// Two handles of one process (ShareProcessHandle) share what is known of it: its end is told only once.
 struct PosixProcess {
-  pid_t pid = -1;
-  bool exited = false;
-  int exit_code = -1;
+  struct State {
+    pid_t pid = -1;
+    bool exited = false;
+    int exit_code = -1;
+  };
+  std::shared_ptr<State> state = std::make_shared<State>();
 #ifdef __ANDROID__
   // AndroidTaskHandle: the thread's result (-1000 while it runs); AndroidGameHandle: when it was started.
   std::shared_ptr<std::atomic<int>> task;
@@ -344,15 +352,11 @@ bool IsGermanOsLocale() {
 #ifdef _WIN32
   return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN;
 #else
-  for (const char* var : {"LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"}) {
-    const char* raw = std::getenv(var);
-    if (!raw || !*raw) continue;
-    std::string v(raw);
-    for (char& c : v) c = char(std::tolower(static_cast<unsigned char>(c)));
-    if (v == "c" || v == "c.utf-8" || v == "posix") continue;
-    return v == "de" || v.starts_with("de_") || v.starts_with("de-") || v.starts_with("de.");
-  }
-  return false;
+  // The games' own reading (skylanders-portal system_locale.cpp: LC_ALL, LC_MESSAGES, LANG, "C" and
+  // "POSIX" skipped), so the launcher's "auto" and a game's "auto" agree on German (#239). Until
+  // 2026-12-13 the launcher read LANGUAGE too and kept "C.utf8" as a language: with LANG=C.UTF-8 and
+  // LANGUAGE=de it showed German while a game set to auto started in English.
+  return skylanders::CurrentPosixLocale().language == "de";
 #endif
 }
 
@@ -983,9 +987,20 @@ bool ExtractArchive(const fs::path& archive_path, const fs::path& root,
 #endif
 }
 
-void* SpawnProcess(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd,
-                   bool no_window) {
+void SetProcessVariable(const char* name, const std::string& value) {
 #ifdef _WIN32
+  SetEnvironmentVariableW(Utf8ToWide(name).c_str(), value.empty() ? nullptr : Utf8ToWide(value).c_str());
+#else
+  if (value.empty()) {
+    unsetenv(name);
+  } else {
+    setenv(name, value.c_str(), 1);
+  }
+#endif
+}
+
+#ifdef _WIN32
+std::wstring ProcessCommandLine(const fs::path& exe, const std::vector<std::string>& args) {
   auto quote = [](std::wstring_view a) -> std::wstring {
     if (!a.empty() && a.find_first_of(L" \t\"") == std::wstring_view::npos) return std::wstring(a);
     std::wstring out = L"\"";
@@ -1012,34 +1027,14 @@ void* SpawnProcess(const fs::path& exe, const std::vector<std::string>& args, co
     command.push_back(L' ');
     command += quote(Utf8ToWide(a));
   }
-  STARTUPINFOW startup = {sizeof(startup)};
-  if (no_window) {
-    startup.dwFlags = STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_HIDE;
-  }
-  PROCESS_INFORMATION info = {};
-  const DWORD flags = no_window ? CREATE_NO_WINDOW : 0;
-  const std::wstring cwd_w = cwd.empty() ? std::wstring() : cwd.wstring();
-  // The child starts without Windows' own "... was not found" box (SEM_FAILCRITICALERRORS, inherited at
-  // creation): a game whose DLL is gone (Core of Light #146: Windows Security took every game's
-  // rexruntime.dll) then ends at once with 0xC0000135 and the launcher's box names the DLL and where to get
-  // it back. With Windows' box the game hung on it until OK was pressed ("is starting ..." meanwhile), a
-  // background run (the settings schema at the launcher's start) put it up unasked, and whether it came at
-  // all depended on how the launcher was started (from its setup: never).
-  const UINT error_mode = SetErrorMode(SEM_FAILCRITICALERRORS);
-  SetErrorMode(error_mode | SEM_FAILCRITICALERRORS);
-  const BOOL created = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, flags, nullptr,
-                                      cwd_w.empty() ? nullptr : cwd_w.c_str(), &startup, &info);
-  const DWORD create_error = created ? ERROR_SUCCESS : GetLastError();
-  SetErrorMode(error_mode);
-  if (!created) {
-    SetLastError(create_error);
-    return nullptr;
-  }
-  CloseHandle(info.hThread);
-  return info.hProcess;
-#else
-  (void)no_window;
+  return command;
+}
+#endif
+
+#ifndef _WIN32
+namespace {
+// `in` and `out` (-1: none) become its input, and its output with its errors.
+void* StartPosix(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd, int in, int out) {
   SweepOrphanPids();
   std::error_code ec;
   if (!fs::is_regular_file(exe, ec)) return nullptr;
@@ -1061,19 +1056,132 @@ void* SpawnProcess(const fs::path& exe, const std::vector<std::string>& args, co
     if (!cwd_utf8.empty()) {
       if (chdir(cwd_utf8.c_str()) != 0) _exit(127);
     }
-    const int devnull = open("/dev/null", O_RDONLY);
-    if (devnull >= 0) {
-      dup2(devnull, STDIN_FILENO);
-      if (devnull > STDERR_FILENO) close(devnull);
+    // Above the three first: should the launcher itself have been started without one of them, they are among these.
+    if (in >= 0) in = fcntl(in, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    if (out >= 0) out = fcntl(out, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    if (out >= 0) {
+      dup2(out, STDOUT_FILENO);
+      dup2(out, STDERR_FILENO);
+    }
+    if (in >= 0) {
+      dup2(in, STDIN_FILENO);
+    } else {
+      const int devnull = open("/dev/null", O_RDONLY);
+      if (devnull >= 0) {
+        dup2(devnull, STDIN_FILENO);
+        if (devnull > STDERR_FILENO) close(devnull);
+      }
     }
     execv(exe_utf8.c_str(), argv.data());
     _exit(127);
   }
   auto* proc = new PosixProcess();
-  proc->pid = pid;
+  proc->state->pid = pid;
   return proc;
+}
+}  // namespace
+#endif
+
+void* SpawnProcess(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd,
+                   bool no_window, const fs::path& output) {
+#ifdef _WIN32
+  std::wstring command = ProcessCommandLine(exe, args);
+  STARTUPINFOW startup = {sizeof(startup)};
+  if (no_window) {
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+  }
+  HANDLE file = INVALID_HANDLE_VALUE;
+  if (!output.empty()) {
+    SECURITY_ATTRIBUTES inherit = {sizeof(inherit), nullptr, TRUE};
+    file = CreateFileW(output.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+      startup.dwFlags |= STARTF_USESTDHANDLES;
+      startup.hStdOutput = startup.hStdError = file;
+    }
+  }
+  const BOOL inherits = file != INVALID_HANDLE_VALUE;
+  PROCESS_INFORMATION info = {};
+  const DWORD flags = no_window ? CREATE_NO_WINDOW : 0;
+  const std::wstring cwd_w = cwd.empty() ? std::wstring() : cwd.wstring();
+  // The child starts without Windows' own "... was not found" box (SEM_FAILCRITICALERRORS, inherited at
+  // creation): a game whose DLL is gone (Core of Light #146: Windows Security took every game's
+  // rexruntime.dll) then ends at once with 0xC0000135 and the launcher's box names the DLL and where to get
+  // it back. With Windows' box the game hung on it until OK was pressed ("is starting ..." meanwhile), a
+  // background run (the settings schema at the launcher's start) put it up unasked, and whether it came at
+  // all depended on how the launcher was started (from its setup: never).
+  const UINT error_mode = SetErrorMode(SEM_FAILCRITICALERRORS);
+  SetErrorMode(error_mode | SEM_FAILCRITICALERRORS);
+  const BOOL created = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, inherits, flags, nullptr,
+                                      cwd_w.empty() ? nullptr : cwd_w.c_str(), &startup, &info);
+  const DWORD create_error = created ? ERROR_SUCCESS : GetLastError();
+  SetErrorMode(error_mode);
+  if (inherits) CloseHandle(file);  // the child has its own
+  if (!created) {
+    SetLastError(create_error);
+    return nullptr;
+  }
+  CloseHandle(info.hThread);
+  return info.hProcess;
+#else
+  (void)no_window;
+  const int file = output.empty() ? -1 : open(PathUtf8(output).c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  void* const process = StartPosix(exe, args, cwd, -1, file);
+  if (file >= 0) close(file);
+  return process;
 #endif
 }
+
+#ifndef _WIN32
+void* SpawnProcessPiped(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd, int& in, int& out) {
+  // Its input is a socket, not a pipe: writing to a pipe whose reader has ended raises SIGPIPE, which would end the
+  // launcher (send has MSG_NOSIGNAL).
+  int sockets[2] = {-1, -1}, pipes[2] = {-1, -1};
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) return nullptr;
+  if (pipe2(pipes, O_CLOEXEC) != 0) {
+    close(sockets[0]);
+    close(sockets[1]);
+    return nullptr;
+  }
+  void* const process = StartPosix(exe, args, cwd, sockets[1], pipes[1]);
+  close(sockets[1]);
+  close(pipes[1]);
+  if (!process) {
+    close(sockets[0]);
+    close(pipes[0]);
+    return nullptr;
+  }
+  in = sockets[0];
+  out = pipes[0];
+  return process;
+}
+
+bool WriteToProcess(int in, std::string_view data) {
+  while (!data.empty()) {
+    const ssize_t put = send(in, data.data(), data.size(), MSG_NOSIGNAL);
+    if (put < 0 && errno == EINTR) continue;
+    if (put <= 0) return false;
+    data.remove_prefix(size_t(put));
+  }
+  return true;
+}
+
+int64_t ReadFromProcess(int out, char* buf, size_t size) {
+  for (;;) {
+    const ssize_t got = read(out, buf, size);
+    if (got >= 0 || errno != EINTR) return got;
+  }
+}
+
+void ClosePipe(int& end) {
+  if (end >= 0) close(end);
+  end = -1;
+}
+
+void* ShareProcessHandle(void* handle) {
+  return handle ? new PosixProcess(*static_cast<PosixProcess*>(handle)) : nullptr;
+}
+#endif
 
 bool IsProcessRunning(void* handle, uint32_t wait_ms, int64_t* exit_code) {
   if (!handle) return false;
@@ -1088,8 +1196,8 @@ bool IsProcessRunning(void* handle, uint32_t wait_ms, int64_t* exit_code) {
 #else
   SweepOrphanPids();
   auto* proc = static_cast<PosixProcess*>(handle);
-  if (proc->exited) {
-    if (exit_code) *exit_code = proc->exit_code;
+  if (proc->state->exited) {
+    if (exit_code) *exit_code = proc->state->exit_code;
     return false;
   }
 #ifdef __ANDROID__
@@ -1100,17 +1208,17 @@ bool IsProcessRunning(void* handle, uint32_t wait_ms, int64_t* exit_code) {
       bool running;
       if (proc->task) {
         running = proc->task->load() == -1000;
-        if (!running) proc->exit_code = proc->task->load();
+        if (!running) proc->state->exit_code = proc->task->load();
       } else {
         // The ":game" process takes a moment to appear; until then (up to 10 s) the game counts as starting.
         const bool there = android::GameRunning();
         proc->game_seen = proc->game_seen || there;
         running = there || (!proc->game_seen && MonotonicMs() - proc->started_ms < 10000);
-        if (!running) proc->exit_code = 0;
+        if (!running) proc->state->exit_code = 0;
       }
       if (!running) {
-        proc->exited = true;
-        if (exit_code) *exit_code = proc->exit_code;
+        proc->state->exited = true;
+        if (exit_code) *exit_code = proc->state->exit_code;
         return false;
       }
       if (wait_ms == 0 || std::chrono::steady_clock::now() >= until) return true;
@@ -1124,17 +1232,17 @@ bool IsProcessRunning(void* handle, uint32_t wait_ms, int64_t* exit_code) {
   for (;;) {
     int status = 0;
     const int flags = wait_ms == 0xFFFFFFFFu ? 0 : WNOHANG;
-    const pid_t r = waitpid(proc->pid, &status, flags);
-    if (r == proc->pid) {
-      proc->exited = true;
-      proc->exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : (WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1);
-      if (exit_code) *exit_code = proc->exit_code;
+    const pid_t r = waitpid(proc->state->pid, &status, flags);
+    if (r == proc->state->pid) {
+      proc->state->exited = true;
+      proc->state->exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : (WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1);
+      if (exit_code) *exit_code = proc->state->exit_code;
       return false;
     }
     if (r < 0) {
       if (errno == EINTR) continue;
-      proc->exited = true;
-      proc->exit_code = -1;
+      proc->state->exited = true;
+      proc->state->exit_code = -1;
       if (exit_code) *exit_code = -1;
       return false;
     }
@@ -1161,10 +1269,10 @@ void TerminateAndCloseProcess(void*& handle) {
   // A thread can't be stopped from outside (an install finishes or fails by itself); a game ends from its own menu.
   if (proc->task) proc->task.reset();
 #endif
-  if (!proc->exited && proc->pid > 0) {
-    kill(proc->pid, SIGTERM);
+  if (!proc->state->exited && proc->state->pid > 0) {
+    kill(proc->state->pid, SIGTERM);
     if (IsProcessRunning(handle, 200)) {
-      kill(proc->pid, SIGKILL);
+      kill(proc->state->pid, SIGKILL);
       CloseProcessHandle(handle);
       return;
     }
@@ -1181,15 +1289,15 @@ void CloseProcessHandle(void*& handle) {
   handle = nullptr;
 #else
   auto* proc = static_cast<PosixProcess*>(handle);
-  if (!proc->exited && proc->pid > 0) {
+  if (!proc->state->exited && proc->state->pid > 0 && proc->state.use_count() == 1) {  // a shared one is still waited for
     int status = 0;
     pid_t r;
     do {
-      r = waitpid(proc->pid, &status, WNOHANG);
+      r = waitpid(proc->state->pid, &status, WNOHANG);
     } while (r < 0 && errno == EINTR);
     if (r == 0) {
       std::lock_guard lock(g_orphan_mutex);
-      g_orphan_pids.push_back(proc->pid);
+      g_orphan_pids.push_back(proc->state->pid);
     }
   }
   delete proc;
@@ -1202,7 +1310,7 @@ uint64_t ProcessHandleId(void* handle) {
 #ifdef _WIN32
   return GetProcessId(static_cast<HANDLE>(handle));
 #else
-  return uint64_t(static_cast<PosixProcess*>(handle)->pid);
+  return uint64_t(static_cast<PosixProcess*>(handle)->state->pid);
 #endif
 }
 

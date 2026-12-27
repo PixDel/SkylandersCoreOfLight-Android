@@ -7,6 +7,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <thread>
 #include <unordered_map>
@@ -16,6 +17,7 @@
 #include "alchemy/lzma_decoder.h"
 #include "hub_log.h"
 #include "inflate.h"
+#include "package_list.h"
 #include "wiiu_figures.h"
 #include "xiso.h"
 
@@ -207,6 +209,7 @@ class SourceDisc {
   bool ReadPart(const std::string& name, uint64_t offset, size_t size, uint8_t* out) {
     auto it = files_.find(name);
     if (it == files_.end() || offset + size > it->second.size) return false;
+    if (it->second.entry) return image_->ReadPart(*it->second.entry, offset, out, size);
     if (!it->second.path.empty()) {
       std::ifstream f(it->second.path, std::ios::binary);
       f.seekg(std::streamoff(offset));
@@ -231,7 +234,8 @@ class SourceDisc {
  private:
   struct Place {
     uint64_t offset = 0, size = 0;
-    fs::path path;  // a folder's file; empty in an .iso
+    fs::path path;  // a folder's file; empty in an image
+    const XisoImage::Entry* entry = nullptr;  // a file of `image_`
   };
   struct DirEntry {
     std::string name;  // lower case, without ";1"
@@ -295,19 +299,15 @@ class SourceDisc {
     return !files_.empty();
   }
 
-  // An Xbox 360 disc image (another 360 disc of SuperChargers): its archives folder, through
-  // xiso.h (whose entries have their bytes' offset in the image file).
+  // An Xbox 360 disc image or an installed game (another 360 disc of SuperChargers): its archives folder, read through
+  // xiso.h, which knows where an installed game's parts have a file.
   bool OpenXiso(const fs::path& path) {
-    auto image = XisoImage::Open(path);
-    if (!image) return false;
-    iso_.close();
-    iso_.clear();
-    iso_.open(path, std::ios::binary);
-    if (!iso_) return false;
-    for (const XisoImage::Entry& e : image->entries()) {
+    image_ = XisoImage::Open(path);
+    if (!image_) return false;
+    for (const XisoImage::Entry& e : image_->entries()) {
       const std::string lower = Lower(e.path);
       if (!e.directory && lower.rfind("archives/", 0) == 0 && lower.find('/', 9) == std::string::npos) {
-        files_[lower.substr(9)] = {e.offset, e.size, {}};
+        files_[lower.substr(9)] = {0, e.size, {}, &e};
       }
     }
     return !files_.empty();
@@ -368,6 +368,7 @@ class SourceDisc {
   }
 
   std::ifstream iso_;
+  std::unique_ptr<XisoImage> image_;
   bool joliet_ = false;
   std::unordered_map<std::string, Place> files_;
 };
@@ -1195,6 +1196,11 @@ bool Restore(const fs::path& archives, int* restored, const std::string& only_st
   std::error_code ec;
   *restored = 0;
   if (!fs::is_directory(backup, ec)) return true;
+  // The note goes as the first archive is rewritten: a restore that stops halfway leaves Spanish archives behind,
+  // and a note still saying "en" made the games' menus read them as English (CoL #201 review). Records without a
+  // note are an import of unknown language ("?", ImportedLanguage), so the restore is still offered. A restore that
+  // changes nothing (the game holds the first archive) keeps it.
+  bool note_kept = only_step.empty();
   const fs::path store = backup / kMoviesDir;
   if (only_step.empty() && fs::is_directory(store, ec)) {
     for (const auto& e : fs::directory_iterator(store, ec)) fs::rename(e.path(), archives / e.path().filename(), ec);
@@ -1248,6 +1254,10 @@ bool Restore(const fs::path& archives, int* restored, const std::string& only_st
     {
       std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
       if (!f) return false;
+      if (note_kept) {
+        fs::remove(backup / kLanguageNote, ec);
+        note_kept = false;
+      }
       for (const Record& r : records) {
         for (const auto& [offset, hex] : r.entries) {
           if (hex.size() != 32) continue;
@@ -1352,6 +1362,71 @@ std::string PlaceName(const std::string& code, bool german) {
   return code;
 }
 
+// ---- The title update's package list (ImaginatorsRecomp #19) ----
+
+// The list's stored name ends so in both games' archives ("Temporary/BuildServer/xenon/Output/packages/...").
+constexpr char kPackageListEnd[] = "/packages/generated/packagexmls/permanent_pkg.igz";
+
+// update\archives beside `rom`, as the games find it (skylanders-portal xex/title_update.cpp TitleUpdateFolder).
+fs::path UpdateArchives(const fs::path& rom) {
+  std::error_code ec;
+  fs::path absolute = fs::absolute(rom, ec);
+  if (ec) absolute = rom;
+  absolute = absolute.lexically_normal();
+  if (!absolute.has_filename()) absolute = absolute.parent_path();
+  return absolute.parent_path() / "update" / "archives";
+}
+
+fs::path UpdateListRecord(const fs::path& archives) {
+  return archives / kBackupDir / Path(std::string("update.pak.") + kWiiuStep + ".json");
+}
+
+// Whether update.pak is still the file its record was written for: the list's entry (the record's first offset)
+// points at stored data past the record's size that ends where the file ends, as WriteChanges left it. A title update
+// copied in again since (the same or another one) fails this, and its record is dropped instead of being written
+// into it (code review 2026-12-15: the old entry at the old offset and the old size would damage the new file).
+bool UpdateListRecordFits(const fs::path& archives, const fs::path& pak) {
+  const auto text = ReadFile(UpdateListRecord(archives));
+  if (!text) return false;
+  const std::string json(text->begin(), text->end());
+  const size_t size_at = json.find("\"size\""), entries_at = json.find("[[");
+  if (size_at == std::string::npos || entries_at == std::string::npos) return false;
+  const uint64_t size = std::strtoull(json.c_str() + json.find(':', size_at) + 1, nullptr, 10);
+  const uint64_t offset = std::strtoull(json.c_str() + entries_at + 2, nullptr, 10);
+  std::error_code ec;
+  const uint64_t now = fs::file_size(pak, ec);
+  if (ec || offset + 16 > now) return false;
+  std::ifstream f(pak, std::ios::binary);
+  uint8_t entry[16];
+  f.seekg(std::streamoff(offset));
+  if (!f.read(reinterpret_cast<char*>(entry), 16)) return false;
+  const uint64_t at = Be64(entry) & 0xFFFFFFFFFFull;
+  return at >= size && at + Be32(entry + 8) == now && Be32(entry + 12) == kStored;
+}
+
+struct PackageListEntry {
+  Iga archive;  // keeps the file open: gone before the file is cut back (Restore)
+  size_t index = 0;
+  std::vector<uint8_t> data;
+  PackagePairs pairs;
+};
+
+std::optional<PackageListEntry> ReadPackageListOf(const fs::path& pak) {
+  PackageListEntry e;
+  if (!e.archive.Open(FileReader(pak))) return std::nullopt;
+  for (size_t i = 0; i < e.archive.files().size(); ++i) {
+    if (!EndsWith(Lower(e.archive.files()[i].name), kPackageListEnd)) continue;
+    auto data = e.archive.Read(i);
+    auto pairs = data ? ReadPackageList(*data) : std::nullopt;
+    if (!pairs) return std::nullopt;
+    e.index = i;
+    e.data = std::move(*data);
+    e.pairs = std::move(*pairs);
+    return e;
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 const LanguageImport::Language* LanguageImport::Languages(size_t* count) {
@@ -1396,14 +1471,6 @@ std::string ImportedPlace(const fs::path& rom) {
   return place;
 }
 
-bool IsPs3Disc(const fs::path& iso) {
-  std::ifstream f(iso, std::ios::binary);
-  char pvd[2048];
-  f.seekg(16 * 2048);
-  if (!f.read(pvd, sizeof(pvd))) return false;
-  return pvd[0] == 1 && std::memcmp(pvd + 1, "CD001", 5) == 0 && std::memcmp(pvd + 40, "PS3VOLUME", 9) == 0;
-}
-
 bool IsImaginatorsPs3Disc(const fs::path& source) {
   SourceDisc disc;
   return disc.Open(source) && disc.Has("permanent_ps3.pak") && disc.Has("juicedomain_permanent.pak");
@@ -1417,6 +1484,66 @@ int PointWiiuTextAtImport(const fs::path& rom) {
 bool UndoWiiuText(const fs::path& rom) {
   int restored = 0;
   return Restore(rom / "archives", &restored, kWiiuStep);
+}
+
+// The merged list is appended to update.pak (stored) and its entry pointed at it, recorded as update.pak's "wiiu" step
+// in update\archives\german_text_backup, which Restore undoes: the entry back, the file cut to its old size. The
+// backbone is rom's list (the Wii U game's, as the Wii U figures' tool converted it: what works without the update),
+// with the update's own new entries after the entry before them in the update's list.
+int SyncWiiuUpdateList(const fs::path& rom) {
+  std::error_code ec;
+  const fs::path archives = UpdateArchives(rom), pak = archives / "update.pak";
+  if (!fs::exists(pak, ec)) return UndoWiiuUpdateList(rom) ? 0 : -1;  // drops a record left behind
+  const bool merged = fs::exists(UpdateListRecord(archives), ec);
+  if (!WiiuFigures::Installed(rom)) return !merged || UndoWiiuUpdateList(rom) ? 0 : -1;
+  PackagePairs own;
+  if (auto list = ReadPackageListOf(rom / "archives" / "permanent.pak")) {
+    own = std::move(list->pairs);
+  } else {
+    HubWarn("Wii U figures: rom's package list didn't read");
+    return -1;
+  }
+  if (auto list = ReadPackageListOf(pak); !list) {
+    HubWarn("Wii U figures: the title update's package list didn't read");
+    return -1;
+  } else if (PackageListHasAll(list->pairs, own)) {
+    return 0;  // merged before, or rom's list has nothing the update's lacks
+  }
+  // Merged with an earlier rom list (or the update copied in again since): the update's own list first.
+  if (merged && !UndoWiiuUpdateList(rom)) return -1;
+  auto list = ReadPackageListOf(pak);
+  if (!list) return -1;
+  const PackagePairs both = MergePackageLists(own, list->pairs);
+  auto data = WritePackageList(list->data, both);
+  if (!data) return -1;
+  fs::create_directories(archives / kBackupDir, ec);
+  if (!WriteChanges(pak, list->archive, UpdateListRecord(archives), {Change{list->index, std::move(*data), {}}})) {
+    HubWarn("Wii U figures: couldn't write the title update's package list (the game running?)");
+    return -1;
+  }
+  const int added = int(both.size() - list->pairs.size());
+  HubLog("Wii U figures: the title update's package list has rom's too, " + std::to_string(added) + " entries added");
+  return added;
+}
+
+bool UndoWiiuUpdateList(const fs::path& rom) {
+  std::error_code ec;
+  const fs::path archives = UpdateArchives(rom);
+  if (!fs::exists(UpdateListRecord(archives), ec)) return true;
+  if (!UpdateListRecordFits(archives, archives / "update.pak")) {
+    fs::remove(UpdateListRecord(archives), ec);
+    fs::remove(archives / kBackupDir, ec);  // only when nothing else is in it
+    HubLog("Wii U figures: the title update changed since its package list was merged; its old record is dropped");
+    return true;
+  }
+  int restored = 0;
+  if (!Restore(archives, &restored, kWiiuStep)) {
+    HubWarn("Wii U figures: couldn't put the title update's package list back (the game running?)");
+    return false;
+  }
+  fs::remove(archives / kBackupDir, ec);  // only when nothing else is in it
+  HubLog("Wii U figures: the title update's package list is its own again");
+  return true;
 }
 
 std::string ImportedLanguage(const fs::path& rom) {
@@ -1499,7 +1626,7 @@ void LanguageImport::Start(const fs::path& source, const fs::path& rom, const st
     {
       Iga probe;
       if (!probe.Open(DiscReader(job->disc, "permanent_ps3.pak"))) {
-        return finish(german ? "Diese PS3-Disc ist noch verschl\xC3\xBCsselt: nimm ein entschl\xC3\xBCsseltes Abbild "
+        return finish(german ? "Diese PS3-Disc ist noch verschl\xC3\xBCsselt: Nimm ein entschl\xC3\xBCsseltes Abbild "
                                "(.dec.iso) oder den entpackten Ordner."
                              : "This PS3 disc image is still encrypted: use a decrypted one (.dec.iso) or the "
                                "unpacked folder.");
@@ -1592,9 +1719,9 @@ void LanguageImport::Start(const fs::path& source, const fs::path& rom, const st
       // The game shows it in place of Spanish: whatever its F4 > Game > Language says but Italian.
       std::snprintf(text, sizeof(text),
                     german ? "Imaginators spricht jetzt %s (%d Texte, %d Stimmen, %d Filme). Im Spiel unter F4 > Spiel > "
-                             "Sprache alles au\xC3\x9F" "er Italienisch."
+                             "Sprache alles au\xC3\x9F" "er Italienisch w\xC3\xA4hlen."
                            : "Imaginators speaks %s now (%d texts, %d voices, %d movies). In the game's F4 > Game > "
-                             "Language, anything but Italian.",
+                             "Language, choose anything but Italian.",
                     name.c_str(), job->texts, job->voices, job->movies);
     } else {
       // In place of the disc's other language (French on the French / Dutch disc): the game shows it
@@ -1615,7 +1742,7 @@ void LanguageImport::Start(const fs::path& source, const fs::path& rom, const st
     for (const std::string& s : skipped) HubLog("language import: movie left as it is: " + s);
     if (platform_missing > 0) HubLog("language import: " + std::to_string(platform_missing) + " platform texts stay in the disc's language");
     if (!job->texts) {
-      return finish(german ? "Keine Texte gefunden: passt die Disc zu diesem Imaginators?"
+      return finish(german ? "Keine Texte gefunden: Passt die Disc zu diesem Imaginators?"
                            : "No texts found: does the disc match this Imaginators?");
     }
     if (wiiu_without) {
@@ -1737,7 +1864,7 @@ void LanguageImport::StartSuperChargers(const fs::path& source, const fs::path& 
            std::to_string(job->voice_archives) + " voice archives, " + std::to_string(job->movies) +
            " movies, in place of " + place);
     if (!job->texts) {
-      return finish(german ? "Keine Texte gefunden: passt die Disc zu diesem SuperChargers?"
+      return finish(german ? "Keine Texte gefunden: Passt die Disc zu diesem SuperChargers?"
                            : "No texts found: does the disc match this SuperChargers?");
     }
     std::string place_name = place, name = language;

@@ -26,6 +26,10 @@ void SetTextureDevice(void* device);
 // read; a missing file is looked for again only after a while.
 ImTextureID LoadTexture(const std::filesystem::path& path);
 
+// A LoadTexture picture filling the circle at `c`: a square one (Swap Force's and Trap Team's portraits) without its
+// light rim (skylanders-portal picture_shape.h).
+void DrawRoundPicture(ImDrawList* dl, ImTextureID texture, ImVec2 c, float radius, ImU32 tint);
+
 // A picture made in memory (`w` x `h` RGBA rows), kept under `key` (ASCII, e.g. "ds3:1:P"): made
 // on the first call, the same texture after that. Game art (the 3DS dumps' icons), so
 // --no_game_art leaves it out.
@@ -39,7 +43,22 @@ constexpr int kUiCardLight = 102;
 constexpr int kUiOptionBar = 103;
 constexpr int kUiBackground = 104;
 constexpr int kUiStoneEdge = 105;  // a piece of a frame's top edge, notch to notch (repeats), 156x32
+// Our own symbols, 192x192 (assets/ui/symbols): the start screen's places in the order of LauncherUi::Place, then the
+// modes that aren't among them.
+constexpr int kUiSymbolPlaces = 110;
+constexpr int kUiSymbolGem = 111;
+constexpr int kUiSymbolPortal = 117;
+constexpr int kUiSymbolNuzlocke = 118;
+constexpr int kUiSymbolChallenge = 119;
+constexpr int kUiSubtitle = 120;   // CORE OF LIGHT as the Skylanders logo's subtitle, over the logo's cut (launcher_ui.cpp)
+constexpr int kUiPlainTitle = 121;  // the same letters on their own plate, 1920x570, without a game's logo
+constexpr int kUiHeading = 122;    // the heading letters (heading.h)
+constexpr int kUiStoneRing = 123;  // the stone edge bent into a round frame, its hole 80 % of it
+constexpr int kUiResolutionSteps = 124;  // the same picture at 1x to 4x, two by two (settings_ui.cpp)
 ImTextureID LoadUiTexture(int resource_id);
+// Once a frame, before anything is drawn: pictures drawn smaller than they are use their smaller versions (ImGui's own sampler
+// stops at the full size).
+void UseSmallVersions(ImDrawList* first);
 
 // A part of the picture in `path` (x, y, w, h in its pixels) with the colour `key_rgb` (0xRRGGBB) made clear:
 // colours within `low` (the sum of the three channels' differences) clear, beyond `high` solid, a ramp
@@ -47,6 +66,14 @@ ImTextureID LoadUiTexture(int resource_id);
 // pictures (the player's disc), so it is game art: --no_game_art gives none. Kept like LoadTexture.
 ImTextureID LoadTextureKeyed(const std::filesystem::path& path, int x, int y, int w, int h, uint32_t key_rgb,
                              int low, int high);
+
+// After a frame was drawn: with more than 160 pictures from files kept, drops those no screen asked for in the last
+// 10 seconds (they are read again when needed). A screen asks for its pictures each frame, so none keeps an id.
+void DropUnusedTextures();
+
+// Between frames, after a game ended: drops the pictures whose file changed since it was read. A game writes its figure pictures
+// anew after an update, while the launcher stays open behind it (#247).
+void DropChangedTextures();
 
 // Drops every texture (before the device goes).
 void ReleaseTextures();

@@ -10,20 +10,25 @@
 #include <string>
 #include <vector>
 
+#include "launcher_style.h"
 #include "achievements_ui.h"
 #include "data_move.h"
 #include "data_transfer.h"
 #include "saves_ui.h"
+#include "coop_ui.h"
 #include "disc_import.h"
 #include "drivers.h"
 #include "ds3_ui.h"
 #include "file_browser.h"
 #include "figure_import.h"
 #include "figures_ui.h"
+#include "first_skylander_ui.h"
+#include "game_modes_ui.h"
 #include "game_settings.h"
 #include "games.h"
 #include "hub_settings.h"
 #include "language_import.h"
+#include "title_update_import.h"
 #include "wiiu_figures.h"
 #include "music.h"
 #include "portable.h"
@@ -63,8 +68,14 @@ class LauncherUi {
   // While the game runs (main.cpp, about four times a second): its saves' automatic copy every
   // 60 minutes (saves.h AutoBackup, hub setting auto_backup).
   void GameRunning();
-  // How the game ended: a message when it wasn't the usual way (exit code 0).
-  void GameExitCode(unsigned long code);
+  // A co-op friend dropped while the hosted game runs (#65): main.cpp shows the launcher over the game meanwhile.
+  bool CoopWantsFront() const { return coop_screen_.wants_front(); }
+  // A co-op game is hosted: main.cpp listens for the lobby's key meanwhile and opens the lobby over the game.
+  bool CoopHosting() const { return coop_screen_.hosting(); }
+  void OpenCoopOverGame() { coop_screen_.OpenOverGame(); }
+  // How the game ended: a message when it wasn't the usual way (exit code 0). still_running: its window
+  // went away while its process stayed (main.cpp's 5 s fallback), so `code` is no exit code.
+  void GameExitCode(unsigned long code, bool still_running = false);
   // Fullscreen (hub setting, F11 / Alt+Enter): what main.cpp should show, and a switch that
   // saves the setting.
   bool fullscreen() const { return hub_.fullscreen || fullscreen_forced_; }
@@ -74,6 +85,9 @@ class LauncherUi {
 
  private:
   void Start(size_t index);
+  // What can stand in the way of an installed game's start; false says why (DiscReady: or opens the disc browser).
+  bool FilesFree(size_t index);  // no update or import is replacing its files
+  bool DiscReady(size_t index);  // its disc is there and one the game supports
   void OpenSettings(size_t index);
   void DrawCard(size_t index, float x, float y, float w, float h, bool selected);
   // The start screen's background: the chosen card's dashboard picture from its disc, faded over.
@@ -83,10 +97,38 @@ class LauncherUi {
   bool DrawProfileBadge(float width, float u);
   bool pad_clicked_ = false;
   // The start screen's top bar chosen with the pad (up from the cards): -1 the cards, 0 the
-  // controllers (A: their settings page), 1 the profile (A: the profiles).
+  // controllers (A: their settings page), 1 the profile (A: the profiles), 2 Play together.
   int top_focus_ = -1;
+  // The places under the cards (the owner, 2026-12-22: round buttons, so the bar needn't name every key): the one chosen
+  // with the pad or the mouse, -1: none, the focus is on the cards. Down from the cards reaches them, up goes back.
+  enum class Place { kFigures, kModes, kTogether, kAchievements, kSaves, k3ds, kSettings };
+  int place_ = -1;
+  std::vector<Place> Places() const;
+  void OpenPlace(Place place);
+  // Draws them between `top` and `bottom`; the one clicked, or -1.
+  int DrawPlaces(float width, float top, float bottom, float u);
+  bool DrawFiguresPlace(ImDrawList* dl, ImVec2 c, float r);
+  std::filesystem::path last_played_;  // DrawFiguresPlace: the Skylander's picture, looked up again every 10 s
+  double last_played_checked_ = -1;
+  GameModesScreen modes_screen_;
+  FirstSkylanderScreen first_screen_;
+  RunKind run_kind_ = RunKind::kNormal;  // the active profile's game mode, under its name at the top right
+  // "Play together" left of the controllers (only with the co-op add-on); true when clicked.
+  void OpenCoop();
+  // The co-op host picks the game with the cards (Play together > Host): A hosts it, B goes back.
+  bool coop_host_pick_ = false;
+  void HostGame(size_t game);
   // The launcher's own settings, on `page` (hub_settings.h kHubControllerPage for the pads).
   void OpenHubSettings(int page);
+  // The set-up games as the graphics page for all games takes them (shared_graphics.h); `which`: their places in found_.
+  std::vector<SharedGame> SharedGames(std::vector<size_t>* which = nullptr) const;
+  // One setting into a game's settings file (its F4 menu writes the same line); the game's settings page is read again
+  // when it is opened next. False when it wasn't written, with the game in `not_saved` (its place in found_).
+  bool WriteIntoGame(size_t game, const std::string& category, const std::string& cvar, const std::string& type,
+                     const std::string& value, NotSaved& not_saved);
+  // The changed rows of the graphics page into every game, and what became of the whole save as a message. `not_saved`:
+  // what the save didn't reach so far (games by their place in found_).
+  void SaveSharedGraphics(const std::map<std::string, std::string>& saved, NotSaved not_saved);
   // The vibration rows' values last seen on the controller page: a change buzzes that pad.
   std::string rumble_seen_[2];
   // Each game's achievements of the active profile, for its card.
@@ -115,11 +157,20 @@ class LauncherUi {
   int figures_ = 0;
   std::string error_;
   double error_until_ = 0;
+  NoticeKind error_kind_ = NoticeKind::kBad;
+  void ShowNotice(NoticeKind kind, double seconds);  // error_ from now on for `seconds`
+  // The start screen's messages stand at its top left, one under the other: where the next one goes.
+  float notice_y_ = 0;
+  float notice_most_ = 0;
   // A game whose last achievement came with the game that just ended: its platinum trophy shown
   // over the cards for a while (Refresh).
   int platinum_new_ = -1;
   double platinum_until_ = 0;
   void* started_ = nullptr;
+  std::vector<std::string> coop_game_args_;  // only while Start runs for two own copies (CoopScreen::OwnCopyArgs)
+  std::vector<std::string> once_args_;       // only while Start runs for one start that is different (the plain picture)
+  bool coop_process_ = false;  // started_ is the co-op guest's add-on (CoopScreen::TakeStartedProcess): no crash report
+  std::string ds3_key_;       // its name in the play times
   bool ds3_process_ = false;  // started_ is a 3DS game from the 3DS screen: its end isn't a 360 game's
   // The running game: its key, the profile it was started with and when (MonotonicMs).
   std::string running_key_;
@@ -130,6 +181,8 @@ class LauncherUi {
   unsigned long crash_code_ = 0;
   // With 0xC0000135: the DLLs missing from the game's folder (pe_imports.h), comma-separated.
   std::string crash_missing_dlls_;
+  // Its log says the graphics driver went away under it (exit_code_text.h LogSaysGraphicsLost).
+  bool crash_graphics_lost_ = false;
   std::string crash_key_;
   bool DrawCrashReport(float width, float height);
   std::vector<uint64_t> play_seconds_;  // per game, the active profile's (PlaySeconds)
@@ -145,6 +198,8 @@ class LauncherUi {
   AchievementsScreen achievements_screen_;
   Ds3Screen ds3_screen_;  // R3 / 3: the 3DS games (ds3_ui.h)
   SavesScreen saves_screen_;  // RT / S
+  CoopScreen coop_screen_;    // L3 / C: play together online (coop_ui.h), only with the co-op add-on
+  bool coop_available_ = false;  // the add-on is installed (looked for in Refresh)
   size_t running_game_ = 0;          // AllGames index of the running game
   uint64_t last_auto_backup_ = 0;    // MonotonicMs of the last automatic copy
   SetupScreen setup_;  // the first-run setup
@@ -177,6 +232,7 @@ class LauncherUi {
   size_t pictures_game_ = 0;
   double pictures_since_ = 0;
   std::vector<bool> pictures_tried_;
+  std::optional<size_t> pictures_again_;  // the game a Wii U import was started for: it has new figures afterwards
   void UpdatePictureExport();
   // B / Esc on the start screen asks first (a pad user would otherwise quit by mistake): false
   // once A / Enter says quit.
@@ -203,6 +259,9 @@ class LauncherUi {
   std::optional<Release> hub_update_;
   bool hub_update_put_off_ = false;
   bool manual_check_ = false;
+  bool coop_check_ = false;  // the check "Play together" asked for
+  void SayCoopUpdate();      // both players need the newest launcher
+  bool coop_starting_ = false;  // Start runs for a session: a friend waits, no page of the launcher's may come between
   // `why` goes into the log ("asked for", "a disc was set up", ...).
   void StartUpdateCheck(bool manual, const std::string& why = {});
   // A check after something that may want a newer game (a disc set up, a game that stopped with an
@@ -220,6 +279,8 @@ class LauncherUi {
                      const std::string& sha256);
   void UpdateDownload();
   bool Downloading() const;
+  // A game's setup running, downloading, or downloaded and not yet started (UpdateDownload).
+  bool InstallPending() const;
   bool DownloadingFor(size_t game) const;
   float DownloadProgress() const;
   bool DrawHubUpdate(float width, float height);
@@ -231,6 +292,7 @@ class LauncherUi {
   std::vector<std::string> installed_versions_;
   std::vector<bool> update_put_off_;
   int ask_update_ = -1;
+  bool ask_update_to_host_ = false;  // asked by Play together's Host, which goes on after the answer
   bool UpdateAvailable(size_t index) const;
   bool DrawUpdateConfirm(float width, float height);
   // "Alle aktualisieren" (a colleague's wish, 2026-10-23: six cards one by one was too much):
@@ -264,7 +326,7 @@ class LauncherUi {
   FileBrowser folder_browser_;
   void ApplyGamesFolder(const std::filesystem::path& dir);
   // The data folder (data_move.h; the owner's call, 2026-10-24): picked in the same folder browser
-  // (folder_for_data_), from the setup's welcome page or the settings' "Spieldaten-Ordner", moved
+  // (folder_for_data_), from the setup's welcome page or the settings' "Data folder", moved
   // in the background; then the old folders offered for deleting (DrawOldData).
   bool folder_for_data_ = false;
   bool folder_for_root_ = false;  // Android: the setup's install folder (SetupScreen::UseInstallRoot)
@@ -307,7 +369,25 @@ class LauncherUi {
   void AskWiiu(bool superchargers);
   bool WiiuBlocksLanguage(bool superchargers);
   bool WiiuLabel();
-  bool DrawWiiuRemove(float width, float height);
+  // The packed Xbox 360 update of the two (title_update_import.h): the settings' "Title update" looks at the disc, then
+  // opens the disc browser for the package (update_for_: 1 SuperChargers, 2 Imaginators), or, when one is in, asks
+  // whether to take it out (update_remove_, the same numbers).
+  TitleUpdateImport title_update_;
+  int update_for_ = 0;
+  int update_remove_ = 0;
+  TitleUpdateGame UpdateGame(int which) const;
+  void AskUpdate(int which);
+  // Something else changes the files of this game, or the game itself runs, for any profile: true, and a note says so.
+  bool FilesBusy(size_t index);
+  bool StillRuns(size_t index);
+  // The other way round, for what else changes a game's files.
+  bool UnpackingUpdate();
+  // 1 or 2 when the file is one of the two's packed update, else 0.
+  static int UpdateFileFor(const std::filesystem::path& file);
+  // `which`: the game it was chosen for, 0 when it turned up among the discs.
+  void TakeUpdatePackage(const std::filesystem::path& chosen, int which);
+  bool UpdateLabel();
+  bool DrawTakeOut(float width, float height);  // the question of wiiu_remove_ and update_remove_
   DataFolderMove data_move_;
   std::vector<OldData> old_data_;
   bool ask_old_data_ = false;
@@ -337,6 +417,12 @@ class LauncherUi {
   bool repair_disc_ = false;  // the next disc chosen is written again (DiscImport repair)
   DataTransfer data_transfer_;
   bool ask_import_settings_ = false;
+  // Then, when figure files here differ from the file's (#279): replace those too? StartDataImport asks
+  // (DrawImportFiguresQuestion) or starts the import at once.
+  void StartDataImport(bool replace_settings);
+  bool DrawImportFiguresQuestion(float width, float height);
+  bool ask_import_figures_ = false;
+  bool import_replace_settings_ = false;
   // "Share one game's saves" (#161): which game, and whether the figures come along
   // (DrawExportGame; each game's number of saves counted when it opens, -1: not set up); a one-game
   // file's import asks first, its saves replace that game's (DrawOneGameImportQuestion).

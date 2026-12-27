@@ -6,11 +6,15 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
+
+#include "version_order.h"
 
 // A game's release package for this platform: <Repo>-<version><suffix> (Linux: a tarball; Android: a ZIP with the
 // game's libraries, Core of Light for Android, PixDel).
@@ -105,6 +109,8 @@ class DiscResult {
   std::shared_ptr<std::atomic<DiscState>> state_ = std::make_shared<std::atomic<DiscState>>(DiscState::kUnknown);
 };
 
+struct Profile;  // profiles.h
+
 struct Found {
   std::filesystem::path exe;      // empty: not found
   std::filesystem::path rom;      // the folder with default.xex the game uses
@@ -112,6 +118,9 @@ struct Found {
   // The game's own settings file next to its exe (<stem>.toml), key -> value, for the card.
   std::unordered_map<std::string, std::string> settings;
   DiscResult disc;
+  // Whether this copy can play its own online co-op with another copy (SuperChargers' option online_party_hold), found in the
+  // exe itself on the disc check's thread: false until then, and always while kOwnCopiesOffered (games.cpp) is.
+  std::shared_ptr<std::atomic<bool>> own_copies = std::make_shared<std::atomic<bool>>(false);
   // Found in the games folder without its setup's uninstall entry: copied there (another drive, a
   // network drive, a Linux folder under Proton). Its version isn't known, so the newest setup is
   // offered once; it goes into that folder, and its entry knows the version from then on.
@@ -127,7 +136,17 @@ struct Found {
 void FindGames(std::vector<Found>& found, const std::filesystem::path& launcher_dir);
 
 // Starts a game's exe in its own folder; false (and `error`) if the OS refused.
-bool StartGame(const Found& game, std::string& error, void** process);
+// `more`: further options for this start (two own copies in their own online co-op, coop_ui.h).
+bool StartGame(const Found& game, std::string& error, void** process, const std::vector<std::string>& more = {});
+
+// Whether a copy of the game runs on the active profile's data; unlike TakeRunningGame it changes nothing.
+bool GameRuns(const Found& game);
+bool GameRuns(const Found& game, const Profile& profile);  // on this one's
+
+// A copy of the game that runs already on the active profile's data (the games keep one copy per data folder,
+// skylanders-portal one_copy.h): its process, as StartGame gives one, with its window brought to the front; nullptr
+// when none runs, or when it can't be taken (Linux, or a copy with more rights). `running`: a copy runs at all.
+void* TakeRunningGame(const Found& game, bool& running);
 
 
 // Installing a game from the launcher (the owner's wish, 2026-10-23): its own setup
@@ -154,16 +173,15 @@ std::filesystem::path InstallFolder(const Game& game);
 std::filesystem::path FindSetup(const Game& game, const std::filesystem::path& launcher_dir);
 // `update`: the game is installed already; its setup goes over it where it is (`dir`, the folder of
 // the game's exe, also for a copied game without an uninstall entry), and, as for an install,
-// skips the disc page and keeps the settings file.
-bool StartGameInstall(size_t game, const std::filesystem::path& setup, bool german, void** process,
-                      bool update = false, const std::filesystem::path& dir = {});
+// skips the disc page and keeps the settings file. `language_setting`: the launcher's own language
+// setting ("auto", "english", "german"); a new game gets it as its language (setup_language.h).
+bool StartGameInstall(size_t game, const std::filesystem::path& setup, std::string_view language_setting,
+                      void** process, bool update = false, const std::filesystem::path& dir = {});
 // Updates: the version the game's setup put at `exe` (DisplayVersion of its uninstall entry, when
 // that entry's InstallLocation holds this exe), empty for a game not installed by its setup (a
-// developer's build); a setup's version from its name (<Repo>Setup-<version>.exe); and whether
-// version a is older than b (0.1.0-alpha.2 < 0.1.0-beta.1 < 0.1.0, numbers as numbers).
+// developer's build); a setup's version from its name (<Repo>Setup-<version>.exe).
 std::string InstalledVersion(const Game& game, const std::filesystem::path& exe);
 std::string SetupVersion(const Game& game, const std::filesystem::path& setup);
-bool VersionLess(const std::string& a, const std::string& b);
 #ifdef __ANDROID__
 // Core of Light for Android: a game's code (its package's libraries) lives in the app's own storage, where Android
 // lets it be loaded: <files>/installed/<key>, with an empty file named as its exe that marks it installed. Its disc
@@ -217,11 +235,22 @@ int CountFigures();
 // A figure's picture as one of the games left it (Pictures\<game>\<id>-<variant>.png next to the
 // figure folder; the active profile's, then the main profile's): the figure's own game's first (a
 // Series 1 Spyro from Spyro's Adventure, a Series 2 one from Giants), then the newest game's;
-// empty if no game has left one yet.
-std::filesystem::path FigurePicture(uint16_t id, uint16_t variant);
+// empty if no game has left one yet. `game` (a name_en): that game's picture before all of these.
+std::filesystem::path FigurePicture(uint16_t id, uint16_t variant, const std::string& game = {});
+// The picture of the Skylander player 1 used last in any of the games (the portal menu's list), empty without one.
+std::filesystem::path LastPlayedPicture();
+// The figure pictures by id and variant.
+using FigurePictures = std::map<std::pair<uint16_t, uint16_t>, std::filesystem::path>;
+// What each game has left, in AllGames' order.
+std::vector<FigurePictures> FigurePicturesByGame();
+// Of those one for each figure: the same file FigurePicture gives without a game.
+FigurePictures AllFigurePictures(const std::vector<FigurePictures>& by_game);
 
 // "key = value" lines of an ini file (";" and "#" start a comment, a byte order mark is skipped).
 std::unordered_map<std::string, std::string> ReadIni(const std::filesystem::path& path);
+// Whether one of these games (their exes, empty ones left out) has Shared progress on in its settings file now. They all
+// share one figures folder.
+bool AnySharesProgress(const std::vector<std::filesystem::path>& exes);
 std::filesystem::path DocumentsDir();
 void SetDocumentsDir(const std::filesystem::path& dir);  // --documents=<folder>, to try on a copy
 bool DocumentsMoved();  // --documents was given
@@ -242,5 +271,9 @@ std::string StoredFolder(const std::filesystem::path& dir);
 std::filesystem::path FolderFromStored(const std::string& text);
 // A game's folder in it, by its exe ("Spyro's Adventure" for ssarecompiled.exe).
 std::filesystem::path GameFolderName(const std::filesystem::path& exe);
+// Whether the game hands over to its title update's exe when it starts, as far as files tell: <exe>_update beside it
+// and a default.xexp in update\ beside its rom folder (skylanders-portal xex/title_update.h; the game also checks
+// both files' hashes). `exe` with its folder; a bare name is no.
+bool HasTitleUpdate(const std::filesystem::path& exe);
 
 }  // namespace coreoflight

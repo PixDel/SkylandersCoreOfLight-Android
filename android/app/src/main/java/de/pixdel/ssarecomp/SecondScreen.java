@@ -52,13 +52,18 @@ final class SecondScreen {
     private static native int[] nativeFigurePicture(int id, int variant);
     private static native int[] nativeArtPicture(String key);
 
-    // The portal menu's colours (skylanders-portal menu_draw.cpp).
-    private static final int BACKGROUND = Color.rgb(8, 12, 34);
-    private static final int PANEL = Color.rgb(24, 32, 70);
-    private static final int PANEL_EDGE = Color.rgb(60, 80, 140);
-    private static final int GOLD = Color.rgb(255, 214, 90);
-    private static final int DIM = Color.rgb(170, 182, 220);
-    private static final int ON_FILL = Color.rgb(70, 60, 20);
+    // Core of Light's look (src/launcher_style.cpp, figures_ui.cpp): a deep blue sky, tabs as plain words with the
+    // chosen one gold, round portraits, a gold ring round the ones on the portal.
+    private static final int SKY_TOP = Color.rgb(10, 22, 60);
+    private static final int SKY_BOTTOM = Color.rgb(3, 7, 22);
+    private static final int PLATE = Color.argb(175, 7, 13, 38);
+    private static final int PANEL = Color.rgb(12, 23, 52);
+    private static final int PANEL_EDGE = Color.rgb(92, 128, 184);
+    private static final int FACE = Color.rgb(28, 47, 78);
+    private static final int GOLD = Color.rgb(255, 204, 64);
+    private static final int GOLD_SHADE = Color.argb(60, 255, 204, 64);
+    private static final int WORD = Color.rgb(206, 214, 236);
+    private static final int DIM = Color.rgb(180, 190, 215);
     private static final String[] ELEMENT_ORDER = {"element:magic", "element:earth", "element:water", "element:fire",
             "element:tech", "element:undead", "element:life", "element:air", "element:light", "element:dark"};
 
@@ -186,7 +191,8 @@ final class SecondScreen {
             Context c = presentation.getContext();
             LinearLayout root = new LinearLayout(c);
             root.setOrientation(LinearLayout.VERTICAL);
-            root.setBackgroundColor(BACKGROUND);
+            root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[] {SKY_TOP, SKY_BOTTOM}));
             root.setPadding(dp(10), dp(8), dp(10), dp(8));
 
             LinearLayout header = new LinearLayout(c);
@@ -194,17 +200,20 @@ final class SecondScreen {
             TextView title = new TextView(c);
             title.setText(activity.getString(R.string.second_screen_heading));
             title.setTextColor(GOLD);
-            title.setTypeface(Typeface.DEFAULT_BOLD);
-            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+            title.setTypeface(font(c, true));
+            title.setShadowLayer(dp(2), dp(1), dp(2), Color.argb(210, 4, 8, 24));
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
             header.addView(title);
             status = new TextView(c);
             status.setTextColor(DIM);
+            status.setTypeface(font(c, false));
             status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             status.setGravity(Gravity.END);
             status.setText(activity.getString(tabs.isEmpty() ? R.string.second_screen_waiting
                     : R.string.second_screen_title));
             header.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             combineButton = new TextView(c);
+            combineButton.setTypeface(font(c, true));
             combineButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             combineButton.setPadding(dp(12), dp(6), dp(12), dp(6));
             combineButton.setOnClickListener(v -> {
@@ -244,7 +253,7 @@ final class SecondScreen {
             grid.setVerticalSpacing(dp(8));
             grid.setHorizontalSpacing(dp(8));
             grid.setPadding(dp(8), dp(8), dp(8), dp(8));
-            grid.setBackground(rounded(Color.rgb(14, 20, 50), PANEL_EDGE, 14, 1));
+            grid.setBackground(rounded(PLATE, Color.TRANSPARENT, 14, 0));
             adapter = new Adapter(c);
             grid.setAdapter(adapter);
             grid.setOnItemClickListener((parent, view, position, id) -> {
@@ -336,7 +345,7 @@ final class SecondScreen {
         combineButton.setText(!combine ? activity.getString(R.string.second_screen_combine)
                 : combineTop == null ? activity.getString(R.string.second_screen_combine_top)
                 : activity.getString(R.string.second_screen_combine_bottom, combineTop.name));
-        combineButton.setTextColor(combine ? Color.rgb(30, 24, 8) : Color.WHITE);
+        combineButton.setTextColor(combine ? Color.rgb(60, 35, 0) : Color.WHITE);
         combineButton.setBackground(rounded(combine ? GOLD : PANEL, combine ? GOLD : PANEL_EDGE, 18, 1));
     }
 
@@ -560,16 +569,40 @@ final class SecondScreen {
         return false;
     }
 
-    private TextView pill(Context c, String text, boolean on) {
+    // The launcher's own fonts (assets/fonts), the system's when they aren't there.
+    private static Typeface bold, regular;
+
+    private static Typeface font(Context c, boolean wantBold) {
+        Typeface t = wantBold ? bold : regular;
+        if (t != null) return t;
+        try {
+            t = Typeface.createFromAsset(c.getAssets(), wantBold ? "fonts/NotoSans-Bold.ttf" : "fonts/NotoSans-Regular.ttf");
+        } catch (RuntimeException e) {
+            t = wantBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
+        }
+        if (wantBold) bold = t; else regular = t;
+        return t;
+    }
+
+    /** A tab as a plain word, the chosen one gold (launcher_style.cpp DrawPageTabs). */
+    private TextView word(Context c, String text, boolean on) {
         TextView v = new TextView(c);
         v.setText(text);
-        v.setTextColor(on ? Color.rgb(30, 24, 8) : Color.WHITE);
-        v.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        v.setTextColor(on ? GOLD : WORD);
+        v.setTypeface(font(c, true));
+        v.setShadowLayer(dp(1), dp(1), dp(1), Color.argb(200, 4, 8, 24));
+        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         v.setGravity(Gravity.CENTER);
-        v.setPadding(dp(16), dp(8), dp(16), dp(8));
-        v.setBackground(rounded(on ? GOLD : PANEL, on ? GOLD : PANEL_EDGE, 20, 1));
+        v.setPadding(dp(10), dp(8), dp(10), dp(8));
         return v;
+    }
+
+    private GradientDrawable disc(int fill, int edge, float stroke) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(fill);
+        if (stroke > 0) d.setStroke(dp(stroke), edge);
+        return d;
     }
 
     private void rebuild() {
@@ -580,7 +613,7 @@ final class SecondScreen {
         for (int i = 0; i < tabs.size(); ++i) {
             Tab t = tabs.get(i);
             final int index = i;
-            TextView v = pill(c, t.title, i == tab);
+            TextView v = word(c, t.title, i == tab);
             v.setOnClickListener(x -> {
                 if (tab == index && open == null) return;
                 tab = index;
@@ -609,14 +642,14 @@ final class SecondScreen {
             boolean on = i == row;
             View v;
             if (e.isEmpty()) {
-                v = pill(c, activity.getString(R.string.second_screen_traps), on);
+                v = word(c, activity.getString(R.string.second_screen_traps), on);
             } else {
                 ImageView icon = new ImageView(c);
                 icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 icon.setPadding(dp(6), dp(6), dp(6), dp(6));
                 Bitmap picture = elementPictures.get(e);
                 if (picture != null) icon.setImageBitmap(picture);
-                icon.setBackground(rounded(on ? ON_FILL : PANEL, on ? GOLD : PANEL_EDGE, 30, on ? 3 : 1));
+                icon.setBackground(disc(on ? GOLD_SHADE : Color.argb(110, 8, 14, 36), GOLD, on ? 3 : 0));
                 v = icon;
             }
             v.setOnClickListener(x -> {
@@ -723,9 +756,12 @@ final class SecondScreen {
                 cell.setGravity(Gravity.CENTER_HORIZONTAL);
                 cell.setPadding(dp(6), dp(6), dp(6), dp(6));
                 image = new ImageView(context);
-                image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                cell.addView(image, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100)));
+                image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                image.setClipToOutline(true);  // round, as its background is
+                cell.addView(image, new LinearLayout.LayoutParams(dp(96), dp(96)));
                 name = new TextView(context);
+                name.setTypeface(font(context, true));
+                name.setPadding(0, dp(4), 0, 0);
                 name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
                 name.setGravity(Gravity.CENTER);
                 name.setMaxLines(2);
@@ -734,6 +770,7 @@ final class SecondScreen {
                 count.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
                 count.setGravity(Gravity.CENTER);
                 count.setTextColor(DIM);
+                count.setTypeface(font(context, false));
                 cell.addView(count);
             } else {
                 image = (ImageView) cell.getChildAt(0);
@@ -746,7 +783,8 @@ final class SecondScreen {
                 image.setImageBitmap(null);
                 name.setText("← " + activity.getString(R.string.second_screen_back));
                 name.setTextColor(Color.WHITE);
-                cell.setBackground(rounded(PANEL, PANEL_EDGE, 12, 1));
+                image.setBackground(disc(PANEL, PANEL_EDGE, 1));
+                image.setForeground(null);
                 return cell;
             }
             String k = pictureKey(item);
@@ -764,7 +802,8 @@ final class SecondScreen {
                 name.setText(((Entry) item).name);
             }
             boolean on = isOn(item);
-            cell.setBackground(rounded(on ? ON_FILL : PANEL, on ? GOLD : PANEL_EDGE, 12, on ? 3 : 1));
+            image.setBackground(disc(FACE, 0, 0));
+            image.setForeground(disc(Color.TRANSPARENT, on ? GOLD : PANEL_EDGE, on ? 4 : 1));
             name.setTextColor(on ? GOLD : Color.WHITE);
             return cell;
         }

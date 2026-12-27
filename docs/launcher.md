@@ -31,7 +31,14 @@ exe and gets out of the way while the game runs; no game needs it.
 - **First-run setup** (`src/setup_ui.cpp`; the owner's wish, 2026-10-23, for friends trying the
   games): on a start with no game installed and `setup_done` not set in `coreoflight.toml`.
   - *Willkommen*: what the launcher is, that the discs are the player's own, the language (left /
-    right), A on to the discs, B skips the setup.
+    right), A on to the name or the discs, B skips the setup.
+  - *Dein Name* (the owner, 2026-12-23): the main profile's name, typed with the profiles page's on-screen
+    keyboard (`src/name_entry.cpp`). Only on a new installation (no file in the data folder yet,
+    `src/profile_rules.h`); somebody who updates keeps "Hauptprofil" and isn't asked. It can't be skipped: B on
+    *Willkommen* leads here too and ends the setup after it, an empty name isn't taken, and a launcher closed before
+    asks again (`ask_name` in `coreoflight.toml`). With games there already only this page comes. Started with
+    `--offline` nothing is required: B on *Willkommen* leaves as before, "Weiter" still shows the page. The name goes
+    into the profile only, not into the launcher's log; the problem report takes it out of the games' logs.
   - *Deine Discs*: the six games, nothing looked for unasked (the owner's wish). A on a game
     opens the launcher's file browser (pad and keyboard) for its disc (an ISO or an unpacked
     folder), or a disc is dropped on the window; it is known by its default.xex and goes to its
@@ -164,17 +171,36 @@ exe and gets out of the way while the game runs; no game needs it.
   saved in `Documents\Skylanders\coreoflight.toml`: the menus' language (Automatisch / Deutsch /
   English), whether the figure library opens on the owner's figures or on all, the "Hab ich" marks,
   the title music and its volume (a slider 0-100 %, 60 at first: dragged with the mouse, left /
-  right faster the longer held, heard while it changes before it is saved), the animations,
+  right faster the longer held, heard while it changes before it is saved), the animations, the font
+  (*Schrift*, `src/game_font.cpp`): names, buttons, tabs and row names in the games' own lettering, read
+  from their discs in the background. A game's card and pages have its own; the start screen and the
+  pages of all games keep one whichever card is chosen, the last played game's (Automatic) or the one
+  picked here; Plain turns it off everywhere. A text with a character a font lacks is drawn in the
+  usual font as a whole. Also
   fullscreen (also at the start, from the first frame; `--fullscreen` on the command line, e.g.
   Steam's launch options on Bazzite or SteamOS, starts it in fullscreen whatever the setting says),
-  the games folder, the data folder; a second page "Controller" (#35) has the vibration strength
+  the games folder, the data folder; the page "Controller" (#35) has the vibration strength
   of player 1's and 2's controller (0-100 % in 10 % steps, the games' `pad_rumble_p1` / `_p2`):
   each change buzzes that pad (XInput slot 1 / 2) for a quarter second, and saving writes the value
   into every game's settings file too (`["Input"]`, as the game's F4 > Controller would). In every settings screen the mouse wheel scrolls the list
   and leaves the chosen row where it is (the pad and the arrow keys move the choice); after a save
   a game's settings are read again, so they show what was saved. The launcher's version is at the
   bottom right of the start screen.
-- **Imaginators-Figuren importieren** (a row of the launcher's settings, `src/figure_import.cpp`, #34):
+- **Graphics, all games** (*Grafik, alle Spiele*, a page of the launcher's own settings,
+  `src/shared_graphics.cpp`; the owner, 2026-12-23): the graphics rows every game has under the same name
+  and with the same values: resolution, sharpening and its strength, distance sharpness (texture filtering),
+  fullscreen, window size, frame rate limit, VSync. A row shows the value all set-up games have (a
+  setting missing in a game's file counts as what the game starts with), or "Different per game" ("Je
+  nach Spiel"). Saving writes only the rows that were changed, into every set-up game's settings file;
+  a row that says "Different per game" stays as it is until a value is chosen, and can be put back to it
+  before saving. A game that doesn't offer a value keeps its own (Giants' frame rate limit ends at 165),
+  and the message says how many games took it. A game whose update is running isn't written (the update
+  puts its settings file back), and the message names it. Each game's value from before goes into the
+  launcher's log. As with the vibration and the keyboard, a running game is not asked: it reads its file
+  at its next start. Left out: what differs per game (the preset, the Native 3D picture, glow, motion
+  blur, HD textures, the HUD on ultrawide, the monitor), the extra edge smoothing and what is for trouble
+  with one graphics card.
+- **Imaginators-Figuren importieren** (a row of Imaginators' own settings, Y > *Language and figures*, `OneGameRows`; `src/figure_import.cpp`, #34):
   Imaginators' own toys are signed by their maker, so nothing can make them; the launcher imports
   files of real ones instead (no download, no links). A folder is picked in the folder browser
   (subfolders count); each file needs 1024 bytes, the header's checksum and a toy the catalog knows
@@ -184,7 +210,7 @@ exe and gets out of the way while the game runs; no game needs it.
   `Imaginators` under its own file name (the catalog's name when the file's has fewer than three
   letters), never over a file there; one whose bytes are there already counts as "schon da". A toast
   says what came in and why the rest didn't; the launcher log lists every file.
-- **Imaginators-Sprache** (a row of the launcher's settings, `src/language_import.cpp`; the owner's
+- **Imaginators-Sprache** (the same page, `src/language_import.cpp`; the owner's
   wish, 2026-10-25): the European 360 disc has only Spanish and Italian, the European PS3 disc ten
   languages in the same archives (same paths, same IGA format). The row says which one the game
   speaks; A asks English / Deutsch / Français (or the disc's own back, when another one is in), then
@@ -203,7 +229,7 @@ exe and gets out of the way while the game runs; no game needs it.
   Python tool's files, so either undoes the other's run; `language.txt` there names the language);
   another language undoes the first one before it goes in. Setting up a different 360 disc deletes
   that folder (its files replace the changed ones).
-- **SuperChargers-Sprache** (a row of the launcher's settings, the same `src/language_import.cpp`,
+- **SuperChargers-Sprache** (SuperChargers' own settings, Y > *Language and figures*, the same `src/language_import.cpp`,
   `StartSuperChargers`; #77, the owner: as many languages as possible): each European 360 disc of
   SuperChargers speaks two of its six (es / it, en / de, fr / nl). The row says which ones ("Wie die
   Disc (Español, Italiano)", or "Français (als Español)"); A asks the language (the six but the
@@ -218,7 +244,7 @@ exe and gets out of the way while the game runs; no game needs it.
   setup doesn't know (another build) says its languages can come in here instead of only being
   refused. `--sc_language="<code>|<source>|<rom>"` (or `"restore|<rom>"`) runs it without the window,
   the summary into the launcher's log (tests on copies).
-- **Problem melden** (the last row of the launcher's settings, `src/problem_report.cpp`): A writes
+- **Problem melden** (the first row of the launcher's settings' *Updates and help* page, `src/problem_report.cpp`): A writes
   one text file onto the desktop, `Skylanders-problem-report-<date>.txt` (the same name in German), and shows it in Explorer.
   Plain text, so it opens in any browser or editor and goes onto a GitHub issue as it is, with
   nothing to unpack (the owner: no archives from strangers). Its parts, each under a
@@ -228,7 +254,8 @@ exe and gets out of the way while the game runs; no game needs it.
   three newest of real sessions (the launcher's own short runs leave logs of a few hundred bytes;
   each log's last 512 KB), the setups' logs (`%TEMP%\CoreOfLight`) and the launcher's settings.
   The profile folder, the Windows user name and the computer's name are replaced
-  (`%USERPROFILE%`, `%USERNAME%`, `%COMPUTERNAME%`). Checked: 204 KB, 31 parts, no user name.
+  (`%USERPROFILE%`, `%USERNAME%`, `%COMPUTERNAME%`), then skylanders-portal's `CleanReportText` takes out the folders of every path, any
+  user folder's name (also the short form `NAME~1`), figure files' names and sound devices, as in the games' own report.
 - **Spielstände** (RT / S on a card, `src/saves_ui.cpp`, `src/saves.cpp`): the chosen game's saves of
   the active profile on the left (Spielstand 1, 2, ..., the options last, each with when it was
   saved), the copies of the chosen one on the right: the game's own previous version (the SDK keeps
@@ -304,27 +331,37 @@ exe and gets out of the way while the game runs; no game needs it.
 - **The figure library** (#8, Start / F): every figure in that folder with its level, XP to the
   next level, gold, play time, upgrades, nickname and the day it was last played, by game (LB /
   RB), read with skylanders-portal's figure code (its `skylanders_portal_figures` target, built
-  without the games' SDK, AES and MD5 from Windows). Below the game tabs a row of **element chips**
-  (LT / RT, PageUp / PageDown or a click): "Alle", the elements the tab's figures have, then
-  "Kristalle" (Imaginators' creation crystals), "Fahrzeuge" (SuperChargers' and Imaginators'
-  vehicles) and "Fallen" (Trap Team's traps) as groups of their own; "Alle" sorts by element. The
-  details panel puts its rows closer and leaves the hat's picture out when they wouldn't fit
-  (with a hat they ran over the hints). Every card shows the figure's element lightly
-  (its colour fading in from the left edge); the last tab, **"Magische Objekte"**, has the magic
-  items and adventure packs of every game, by game, and the Skylander tabs leave them out. X
+  without the games' SDK, AES and MD5 from Windows). It looks like the games' portal menu (2026-12-22):
+  **a column per element** with its symbol on top and round pictures below, left / right changes the
+  column, and the chosen figure stands in a stone portal at the right with its details below. Under
+  the game tabs a second row (LT / RT, PageUp / PageDown or a click) has the kinds the tab has:
+  "Skylander", "Kristalle" (Imaginators' creation crystals), "Fahrzeuge" (SuperChargers' and
+  Imaginators' vehicles), "Fallen" (Trap Team's traps, by the element they are made for) and
+  "Magische Objekte" (the magic items and adventure packs, in rows with their names); it is
+  left out with only one. Imaginators' mystery chests of one kind share a card with their number. A Skylander
+  has **one card for all its versions** ("x3" on it, 2026-12-22, tne5 on Discord, as in the games' portal menu): it
+  shows the owner's version played most, A opens the versions, B goes back to the card. A kind goes by the toy's number: the never released ones are under one
+  category of their own. The details put their rows closer and leave the hat's picture out when they
+  wouldn't fit (with a hat they ran over the hints); traps and magic items have no level or gold
+  there. X
   switches to every Skylander of a game, the
   owner's marked ("11 von 54 dabei"), each with the progress of the owner's figure. Y on a
   Skylander without a file marks it **"Hab ich"** (I own it: on the shelf, not as a file); it then
   counts as owned and shows in "Meine Skylander" as "hab ich (ohne Datei)", and Y takes the mark
   back. The marks are the profile's, `Skylanders\owned.txt` next to its figure folder (one
-  `<id>\t<variant>` a line); the games never read it. R3 (F) makes the chosen figure's character a
+  `<id>\t<variant>` a line); the games never read it. L3 (G) marks whole groups in one go (#297): the
+  series, LightCores, Giants and so on of the open tab (`src/mark_groups.h`), each with how many are owned; X marks
+  what is missing in the chosen groups, Y takes their marks back. Chase variants are not chosen from the start, and
+  those that share their base's data take no mark. R3 (F) makes the chosen figure's character a
   **favourite** (#93) or takes it back: the games' portal menu file, player 1's
   (`Figures\portal_menu_favourites_p1.txt`, one character name a line, skylanders-portal
   `FavouriteName`: all versions of a character together, a swapper's halves under the swapper), so a
   mark made in a game shows here and the other way round; the file is read again before each change,
   as the portal menu does. A gold star marks them on the cards, as on the portal menu's; once there
   is one, a **"Favoriten"** tab after "Alle Spiele" shows them from every game (X: every version).
-  Magic items have none. An Imaginators creation crystal shows its
+  Magic items have none. A small **Soul Gem** on a card marks a character whose Soul Gem one of the
+  profile's saves has (`soul_gems.h`, what each game leaves when it reads its saves); the details say in
+  which game, or that it isn't found yet. An Imaginators creation crystal shows its
   Imaginator's name and battle class (kept on the figure, skylanders-portal
   `FigureStats::creation_class`); a Trap Team trap the villain caught in it ("Gefangen: Chompy
   Mage", skylanders-portal `ReadTrapVillain`); a figure with hero points has them ("64 / 100"),
@@ -377,7 +414,9 @@ exe and gets out of the way while the game runs; no game needs it.
   name is taken). X renames it with an on-screen keyboard (the pad moves over the keys, A types,
   X deletes, Y a space, LB capitals, Start done; a keyboard types straight in), Back deletes it into the
   recycle bin after asking, with "Behalten" chosen first (left / right to "Löschen", then A). `Profiles\profiles.ini` remembers the active profile and the main profile's name
-  and picture. The games themselves still call their player "User".
+  and picture. A profile without a picture shows a game's hero from the pictures the games left (the main
+  profile the first game's, the next profile the next one's), and the portal's emblem on a colour while there is
+  none; that is only drawn, never saved (`DefaultProfilePicture`, 2026-12-23).
 - **Achievements** (RB / E, for the chosen game; LB / RB switch the game): the game's own list
   with its pictures, the active profile's unlocked ones bright with their date, how many and the
   gamerscore; each card shows "Erfolge 2 / 46". Up / down move a row, left / right between the
@@ -415,7 +454,7 @@ exe and gets out of the way while the game runs; no game needs it.
   `%APPDATA%\Skylanders\data-folder.txt` (UTF-8 with a byte order mark, the uninstaller reads it);
   an old folder that held only the launcher's settings (a fresh setup) goes at once, otherwise the
   same question. The uninstaller deletes the game folders in the data folder and the old ones.
-- **Shader cache** (a game's settings, "Grafik" page, last row): deletes the game's
+- **Graphics cache** (a game's settings, "Grafik" page, last row): deletes the game's
   `cache\shaders` (in the data folder and an old one in Documents); the game builds it again on its
   next start. For a picture with errors after an update or a graphics change.
 - **While a game runs** the launcher is minimized and hidden, draws nothing and takes no input, so
@@ -442,11 +481,17 @@ exe and gets out of the way while the game runs; no game needs it.
   Core of Light (`src/coreoflight.ico`, drawn by `tools/make_icon.ps1`; no art from the discs). The
   games get their own logos from their discs (skylanders-portal `skylanders_game_icon`).
 
+- **Import my data and figures that differ** (#279, `src/data_transfer.cpp`, `DrawImportFiguresQuestion` in
+  `src/launcher_ui.cpp`): a figure file that is here already with other content isn't skipped silently any
+  more. The launcher names the first ones and asks: *Replace* takes the ZIP's (yours go into
+  `Backups\Figures` first; one that can't be backed up stays), *Keep mine* leaves them. Everything else
+  comes in either way. Not while a game runs, it would write its Skylander back over the new file.
+
 ## What it doesn't do yet
 
 - Settings that take a free value (no list of options) are shown but not changed here; the
-  game's own menu (F10) has them.
-- The profile's picture in the games (only the name is passed); online co-op (#1-#3).
+  game's own menu (F11) has them.
+- The profile's picture in the games (only the name is passed).
 
 ## Screenshots to show
 

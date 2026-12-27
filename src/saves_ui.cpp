@@ -1,5 +1,6 @@
 #include "saves_ui.h"
-
+#include "game_font.h"
+#include "launcher_style.h"
 #include "hints.h"
 #include "touch_scroll.h"
 
@@ -26,12 +27,12 @@ const ImU32 kPanel = Rgba(24, 30, 70, 235);
 const ImU32 kChosen = Rgba(60, 70, 140, 240);
 
 float TextWidth(ImFont* font, float size, const std::string& text) {
-  return font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
+  return FontFor(font, text)->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
 }
 
 void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 col, const std::string& text,
           float wrap = 0.0f) {
-  dl->AddText(font, size, pos, col, text.c_str(), nullptr, wrap);
+  dl->AddText(FontFor(font, text), size, pos, col, text.c_str(), nullptr, wrap);
 }
 
 // A hint: the controller button or the keyboard key (hints.h), and what it does.
@@ -136,7 +137,8 @@ void SavesScreen::Open(size_t game, const std::filesystem::path& exe, std::files
 }
 
 void SavesScreen::Load() {
-  slots_ = ListSaves(ActiveProfile(), exe_);
+  update_ = InUpdateFolder(ActiveProfile(), GameDataFolder(ActiveProfile(), exe_));
+  slots_ = ListSavesWithCopies(ActiveProfile(), AllGames()[game_], exe_);
   slot_ = std::clamp(slot_, 0, std::max(0, int(slots_.size()) - 1));
   copy_counts_.clear();
   for (const SaveSlot& s : slots_) {
@@ -148,8 +150,9 @@ void SavesScreen::Load() {
   if (copies_.empty()) column_ = 0;
 }
 
-void SavesScreen::Message(const std::string& text) {
+void SavesScreen::Message(const std::string& text, NoticeKind kind) {
   message_ = text;
+  message_kind_ = kind;
   message_until_ = ImGui::GetTime() + 5.0;
 }
 
@@ -165,17 +168,19 @@ void SavesScreen::Draw(float width, float height) {
   const float u = UiScale(width, height);
   DrawBackdrop(dl, width, height, background_);
   const Game& game = AllGames()[game_];
-  Text(dl, bold_, 22 * u, {48 * u, 30 * u}, kDim, german_ ? "SPIELST\xC3\x84NDE" : "SAVES");
-  Text(dl, bold_, 44 * u, {46 * u, 52 * u}, kGold, german_ ? game.name_de : game.name_en);
-  const std::string profile = (german_ ? "Profil: " : "Profile: ") + ActiveProfile().name;
-  Text(dl, regular_, 20 * u, {width - 48 * u - TextWidth(regular_, 20 * u, profile), 64 * u}, kDim, profile);
+  DrawPageTitle(dl, bold_, regular_, u, german_ ? game.name_de : game.name_en,
+                (german_ ? "Spielst\xC3\xA4nde, Profil " : "Saves, profile ") + ActiveProfile().name);
   // What the screen is for, in one line.
-  Text(dl, regular_, 19 * u, {48 * u, 106 * u}, kDim,
+  Text(dl, regular_, 18 * u, {48 * u, 66 * u}, kDim,
        german_ ? "Hier sicherst du deine Spielst\xC3\xA4nde und holst bei Bedarf eine \xC3\xA4ltere Version zur\xC3\xBC" "ck."
                : "Back up your saves here, or bring back an older version when you need it.",
        width - 96 * u);
+  if (update_) {
+    const std::string note = german_ ? "Die Spielst\xC3\xA4nde mit dem Titel-Update" : "The saves with the title update";
+    Text(dl, bold_, 19 * u, {width - 48 * u - TextWidth(bold_, 19 * u, note), 66 * u}, kGold, note);
+  }
 
-  const float left = 48 * u, top = 150 * u, bottom = height - 80 * u;
+  const float left = 48 * u, top = 108 * u, bottom = PageBottom(height, u) - 24 * u;
   const float col_w = (width - 2 * left - 24 * u) * 0.5f;
   const bool asking = confirm_;
   const bool back = Pressed(ImGuiKey_GamepadFaceRight, ImGuiKey_Escape);
@@ -212,7 +217,8 @@ void SavesScreen::Draw(float width, float height) {
     // Y: the backups' folder in Explorer.
     if (Pressed(ImGuiKey_GamepadFaceUp, ImGuiKey_Y)) {
       std::error_code ec;
-      const std::filesystem::path dir = BackupsDir(ActiveProfile(), game);
+      const bool update = InUpdateFolder(ActiveProfile(), GameDataFolder(ActiveProfile(), exe_));
+      const std::filesystem::path dir = BackupsDir(ActiveProfile(), game, update);
       std::filesystem::create_directories(dir, ec);
       OpenInFileManager(dir);
     }
@@ -237,6 +243,10 @@ void SavesScreen::Draw(float width, float height) {
          col_w);
   }
   float y = list_top;
+  // A row clicked with the mouse is chosen after the loop: Load() makes slots_ anew, and `s` below would point into
+  // the old list. Core of Light #262: a click on another save crashed the launcher (std::bad_alloc while copying the
+  // dead slot's name in SlotName).
+  int clicked = -1;
   for (int i = 0; i < int(slots_.size()); ++i) {
     const SaveSlot& s = slots_[size_t(i)];
     if (s.options && i > 0) y += 14 * u;  // apart from the games
@@ -244,17 +254,16 @@ void SavesScreen::Draw(float width, float height) {
     const ImVec2 a{left, y}, b{left + col_w, y + row_h};
     if (!asking && Inside(io, a, b) && Pressed()) {
       column_ = 0;
-      if (slot_ != i) {
-        slot_ = i;
-        copy_ = 0;
-        Load();
-      }
+      if (slot_ != i) clicked = i;
     }
     const bool chosen = i == slot_;
-    dl->AddRectFilled(a, b, chosen ? kChosen : kPanel, 16 * u);
-    if (chosen) dl->AddRect(a, b, column_ == 0 ? kGold : Rgba(255, 255, 255, 120), 16 * u, 0, (column_ == 0 ? 3 : 1.5f) * u);
+    DrawRow(dl, a, b, chosen);
+    // The chosen save keeps a thin line while its older versions have the choice.
+    if (chosen && column_ != 0) dl->AddRect(a, b, Rgba(150, 178, 232, 150), row_h * 0.42f, 0, 1.5f * u);
     Text(dl, bold_, (s.options ? 21 : 24) * u, {a.x + 18 * u, y + 10 * u}, s.options ? kDim : kWhite, SlotName(s, german_));
-    const std::string saved = (german_ ? "Zuletzt gespeichert: " : "Last saved: ") + When(s.written, german_);
+    const std::string saved = !s.written ? (german_ ? "Nicht mehr da, aber \xC3\xA4ltere Versionen gibt es noch"
+                                                    : "Gone, but its older versions are still here")
+                                         : (german_ ? "Zuletzt gespeichert: " : "Last saved: ") + When(s.written, german_);
     Text(dl, regular_, 18 * u, {a.x + 18 * u, y + 44 * u}, kDim, saved);
     // How many older versions there are, at the right.
     const size_t count = size_t(i) < copy_counts_.size() ? copy_counts_[size_t(i)] : 0;
@@ -267,6 +276,11 @@ void SavesScreen::Draw(float width, float height) {
     }
     y += row_h + 8 * u;
   }
+  if (clicked >= 0) {
+    slot_ = clicked;
+    copy_ = 0;
+    Load();
+  }
 
   // The older versions of the chosen save, under a "back up now" button.
   const float rx = left + col_w + 24 * u;
@@ -276,8 +290,8 @@ void SavesScreen::Draw(float width, float height) {
     Text(dl, bold_, 24 * u, {rx, top}, column_ == 1 ? kGold : kDim, title);
     const ImVec2 ba{rx, list_top}, bb{rx + col_w, list_top + 58 * u};
     const bool hover = !asking && Inside(io, ba, bb);
-    dl->AddRectFilled(ba, bb, hover ? Rgba(50, 120, 220, 120) : Rgba(50, 120, 220, 70), 14 * u);
-    dl->AddRect(ba, bb, Rgba(90, 160, 255, 200), 14 * u, 0, 1.5f * u);
+    dl->AddRectFilled(ba, bb, hover ? Rgba(50, 120, 220, 120) : Rgba(50, 120, 220, 70), 24 * u);
+    dl->AddRect(ba, bb, Rgba(90, 160, 255, 200), 24 * u, 0, 1.5f * u);
     float bx = Hint(dl, bold_, 21 * u, {ba.x + 16 * u, ba.y + 8 * u}, "X", Rgba(50, 120, 220),
                     german_ ? "Jetzt sichern" : "Back up now");
     (void)bx;
@@ -289,8 +303,8 @@ void SavesScreen::Draw(float width, float height) {
   if (!slots_.empty() && copies_.empty()) {
     Text(dl, regular_, 20 * u, {rx, versions_top}, kDim,
          german_ ? "Noch keine \xC3\xA4lteren Versionen. Das Spiel legt beim n\xC3\xA4" "chsten Speichern eine an, "
-                   "oder du sicherst jetzt mit X."
-                 : "No older versions yet. The game keeps one at its next save, or back it up now with X.",
+                   "oder du sicherst jetzt mit " + ButtonText("X", true) + "."
+                 : "No older versions yet. The game keeps one at its next save, or back it up now with " + ButtonText("X", false) + ".",
          col_w);
   }
   const float vrow_h = 66 * u;
@@ -304,74 +318,86 @@ void SavesScreen::Draw(float width, float height) {
       copy_ = i;
     }
     const bool chosen = column_ == 1 && i == copy_;
-    dl->AddRectFilled(a, b, chosen ? kChosen : kPanel, 14 * u);
-    if (chosen) dl->AddRect(a, b, kGold, 14 * u, 0, 3 * u);
+    DrawRow(dl, a, b, chosen);
     const SaveCopy& c = copies_[size_t(i)];
     Text(dl, bold_, 22 * u, {a.x + 18 * u, vy + 8 * u}, kWhite, (german_ ? "Stand von " : "As of ") + When(c.written, german_));
     // Where it comes from, and when it was kept (two copies of one save state differ only there).
     std::string kind = CopyKind(c, german_);
-    if (const uint64_t made = FolderTime(c.folder)) kind += " \xC2\xB7 " + When(made, german_);
+    if (const uint64_t made = FolderTime(c.folder)) kind += ", " + When(made, german_);
     Text(dl, regular_, 17 * u, {a.x + 18 * u, vy + 38 * u}, c.previous ? Rgba(150, 210, 255) : kDim, kind, col_w - 36 * u);
   }
 
-  if (backup_now && !slots_.empty()) {
+  if (backup_now && !slots_.empty() && !slots_[size_t(slot_)].written) {
+    Message(german_ ? "Dieser Spielstand ist nicht mehr da: erst eine \xC3\xA4ltere Version zur\xC3\xBC" "ckholen"
+                    : "This save is gone: bring an older version back first", NoticeKind::kInfo);
+  } else if (backup_now && !slots_.empty()) {
     // The name first: Load() makes the list anew.
     const std::string name = SlotName(slots_[size_t(slot_)], german_);
     const bool ok = BackupSave(ActiveProfile(), game, slots_[size_t(slot_)]);
     Load();
     Message(ok ? name + (german_ ? " gesichert" : " backed up")
-               : (german_ ? "Konnte nicht sichern: " : "Could not back it up: ") + LastSaveError());
+               : (german_ ? "Konnte nicht sichern: " : "Could not back it up: ") + LastSaveError(),
+            ok ? NoticeKind::kGood : NoticeKind::kBad);
   }
 
   // Hints for what is chosen, the message, or the question.
-  float hx = left;
-  const float hy = height - 52 * u;
+  const ImVec2 foot = hint_bar_.Begin(dl, width, height, u);
+  float hx = foot.x;
+  const float hy = foot.y, hs = hint_bar_.Size();
   if (!asking) {
     if (column_ == 0) {
       if (!copies_.empty()) {
-        hx = Hint(dl, bold_, 22 * u, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "\xC3\x84ltere Versionen" : "Older versions");
+        hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "\xC3\x84ltere Versionen" : "Older versions");
       }
-      hx = Hint(dl, bold_, 22 * u, {hx, hy}, "X", Rgba(50, 120, 220), german_ ? "Jetzt sichern" : "Back up now");
-      hx = Hint(dl, bold_, 22 * u, {hx, hy}, "Y", Rgba(220, 180, 40), german_ ? "Ordner \xC3\xB6" "ffnen" : "Open the folder");
-      hx = Hint(dl, bold_, 22 * u, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
+      hx = Hint(dl, bold_, hs, {hx, hy}, "X", Rgba(50, 120, 220), german_ ? "Jetzt sichern" : "Back up now");
+      hx = Hint(dl, bold_, hs, {hx, hy}, "Y", Rgba(220, 180, 40), german_ ? "Ordner \xC3\xB6" "ffnen" : "Open the folder");
+      hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
     } else {
-      hx = Hint(dl, bold_, 22 * u, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "Diese Version zur\xC3\xBC" "ckholen" : "Bring this one back");
-      hx = Hint(dl, bold_, 22 * u, {hx, hy}, "X", Rgba(50, 120, 220), german_ ? "Jetzt sichern" : "Back up now");
-      hx = Hint(dl, bold_, 22 * u, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zu den Spielst\xC3\xA4nden" : "To the saves");
+      hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "Diese Version zur\xC3\xBC" "ckholen" : "Bring this one back");
+      hx = Hint(dl, bold_, hs, {hx, hy}, "X", Rgba(50, 120, 220), german_ ? "Jetzt sichern" : "Back up now");
+      hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zu den Spielst\xC3\xA4nden" : "To the saves");
     }
+    hint_bar_.End(hx);
   } else {
     const SaveSlot& s = slots_[size_t(slot_)];
     const SaveCopy& c = copies_[size_t(copy_)];
     const float pw = std::min(720 * u, width - 96 * u), ph = 240 * u;
     const ImVec2 a{(width - pw) * 0.5f, (height - ph) * 0.5f}, b{a.x + pw, a.y + ph};
-    dl->AddRectFilled({0, 0}, {width, height}, Rgba(0, 0, 0, 140));
-    dl->AddRectFilled(a, b, Rgba(20, 26, 64, 250), 18 * u);
-    dl->AddRect(a, b, kGold, 18 * u, 0, 3 * u);
+    DrawQuestionPanel(dl, width, height, a, b, u);
     Text(dl, bold_, 28 * u, {a.x + 28 * u, a.y + 22 * u}, kGold,
          german_ ? "\xC3\x84ltere Version zur\xC3\xBC" "ckholen?" : "Bring back the older version?");
     const std::string what = german_ ? SlotName(s, true) + " wird durch den Stand von " + When(c.written, true) + " ersetzt."
                                      : SlotName(s, false) + " is replaced with the save as of " + When(c.written, false) + ".";
     Text(dl, regular_, 21 * u, {a.x + 28 * u, a.y + 70 * u}, kWhite, what, pw - 56 * u);
-    Text(dl, regular_, 19 * u, {a.x + 28 * u, a.y + 110 * u}, kDim,
-         german_ ? "Dein jetziger Stand wird vorher gesichert, du kannst also jederzeit zur\xC3\xBC" "ck."
-                 : "Your save as it is now is kept first, so you can always go back.",
-         pw - 56 * u);
+    if (s.written) {
+      Text(dl, regular_, 19 * u, {a.x + 28 * u, a.y + 110 * u}, kDim,
+           german_ ? "Dein jetziger Stand wird vorher gesichert, du kannst also jederzeit zur\xC3\xBC" "ck."
+                   : "Your save as it is now is kept first, so you can always go back.",
+           pw - 56 * u);
+    }
     float bx = a.x + 28 * u;
     bx = Hint(dl, bold_, 22 * u, {bx, b.y - 52 * u}, "A", Rgba(70, 170, 70), german_ ? "Zur\xC3\xBC" "ckholen" : "Bring it back");
     bx = Hint(dl, bold_, 22 * u, {bx, b.y - 52 * u}, "B", Rgba(200, 60, 60), german_ ? "Abbrechen" : "Cancel");
     if (Pressed(ImGuiKey_GamepadFaceDown, ImGuiKey_Enter)) {
-      const std::string name = SlotName(s, german_);  // before Load() makes the list anew
-      const bool ok = RestoreSave(ActiveProfile(), game, s, c);
       confirm_ = false;
-      Load();
-      Message(ok ? name + (german_ ? " zur\xC3\xBC" "ckgeholt" : " brought back")
-                 : (german_ ? "Konnte nicht zur\xC3\xBC" "ckholen: " : "Could not bring it back: ") + LastSaveError());
+      if (running_game_ == int(game_)) {
+        Message(std::string(german_ ? "Schlie\xC3\x9F" "e zuerst " : "Close ") + (german_ ? game.name_de : game.name_en) +
+                (german_ ? "." : " first."), NoticeKind::kInfo);
+      } else {
+        const std::string name = SlotName(s, german_);  // before Load() makes the list anew
+        const bool ok = RestoreSave(ActiveProfile(), game, s, c);
+        Load();
+        Message(ok ? name + (german_ ? " zur\xC3\xBC" "ckgeholt" : " brought back")
+                   : (german_ ? "Konnte nicht zur\xC3\xBC" "ckholen: " : "Could not bring it back: ") + LastSaveError(),
+                ok ? NoticeKind::kGood : NoticeKind::kBad);
+      }
     } else if (back) {
       confirm_ = false;
     }
   }
   if (!message_.empty() && ImGui::GetTime() < message_until_) {
-    Text(dl, regular_, 20 * u, {hx + 10 * u, hy}, Rgba(110, 220, 110), message_);
+    DrawNotice(ImGui::GetForegroundDrawList(), bold_, regular_, {width - 40 * u, 18 * u}, true, std::min(560 * u, width - 80 * u), u,
+               message_kind_, message_);
   }
   ImGui::End();
 }

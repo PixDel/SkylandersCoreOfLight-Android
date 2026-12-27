@@ -1,0 +1,90 @@
+#pragma once
+
+// The game modes (game_modes_ui.cpp; "Game modes" on the start screen): the normal game, a Challenge (every figure, rules
+// of the player's own; the owner, 2026-12-24), the Soul Gem run (#71) or a Nuzlocke run (#263), with the rules of the
+// chosen one beside it. The mode belongs to the profile and counts for all six
+// games (the owner, 2026-12-22): game_mode.txt next to the profile's figures, which the games' portal menu reads and
+// writes too (portal/run_logic.h ParseModeFile). Another profile keeps its own mode.
+
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "games.h"
+#include "launcher_style.h"
+#include "portal/run_logic.h"
+
+struct ImFont;
+
+namespace coreoflight {
+
+// Which one it is and what choosing one changes: ModeOf and ChangeMode there, the same rules as in the games' portal menu.
+using RunKind = skylanders::portal::run::Mode;
+// Whether the page offers Nuzlocke, as the games' portal menu does since their versions of 2026-12-24 (skylanders-portal,
+// run_nuzlocke_offered).
+inline constexpr bool kNuzlockeOffered = true;
+// The row "No healing" (run_no_healing): off until all six games have it. A mode file that has it on shows it anyway, so
+// nobody is stuck with something the page doesn't say.
+inline constexpr bool kNoHealingOffered = false;
+// The active profile's mode, for the start screen's badge (`found`: as GameModesScreen::Open).
+RunKind ActiveRunKind(const std::vector<Found>& found);
+const char* RunKindName(RunKind kind, bool german);
+// Its settings by name (portal/run_logic.h kModeSettings), and the mode's and runs' files: read whole, written through a
+// temporary one (first_skylander_ui.cpp uses them too).
+std::map<std::string, std::string> ProfileMode(const std::vector<Found>& found);
+std::optional<std::string> ReadModeText(const std::filesystem::path& path);
+bool ReplaceModeText(const std::filesystem::path& path, const std::string& text);
+// A run's file: the copy next to it (<file>.bak) when a power cut left the file itself empty or cut off; writing keeps
+// the whole one before as that copy (as portal_rex/run_rules.cpp does).
+std::optional<std::string> ReadRunText(const std::filesystem::path& path);
+bool ReplaceRunText(const std::filesystem::path& path, const std::string& text);
+
+class GameModesScreen {
+ public:
+  void Init(ImFont* regular, ImFont* bold, bool german);
+  // Reads the active profile's mode and runs. `found`: a profile without the file yet shows what the games' own
+  // settings say. `game_running`: the runs' files are the game's then, so no new run is started from here.
+  void Open(const std::vector<Found>& found, bool game_running);
+  bool is_open() const { return open_; }
+  void Draw(float width, float height);
+  // The mode changed since the last call (the start screen reads it again).
+  bool TakeChanged();
+
+ private:
+  struct Row {
+    const char* setting;  // of kModeSettings (portal/run_logic.h); "" for "new run"
+    std::string label;
+    std::string value;
+    const char* help;  // what it does, below the list while the row is chosen
+  };
+  std::vector<Row> Rows() const;
+  void Set(const std::string& name, const std::string& value);
+  void ChooseKind(RunKind kind);
+  void ChangeRow(const Row& row, int step);
+  void ReadRun();
+  void NewRun();
+
+  ImFont* regular_ = nullptr;
+  ImFont* bold_ = nullptr;
+  HintBar hint_bar_;
+  bool german_ = false;
+  bool open_ = false;
+  bool changed_ = false;
+  bool game_running_ = false;
+  std::filesystem::path figures_;  // the active profile's figure folder
+  std::string profile_;            // its name, "" for the main one
+  std::map<std::string, std::string> values_;
+  RunKind kind_ = RunKind::kNormal;
+  int kind_row_ = 0;
+  bool run_begun_ = false, run_gems_ = false;  // the Nuzlocke run under way, and whether its Skylanders come by Soul Gems
+  bool no_healing_row_ = false;  // kNoHealingOffered, or it was on when the page opened or the mode was chosen
+  int option_ = -1;  // the row on the right, -1: the modes on the left
+  std::string standing_;  // how the chosen mode's run stands
+  bool ask_new_ = false;
+  bool ask_yes_ = false;
+  std::string error_;
+};
+
+}  // namespace coreoflight

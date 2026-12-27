@@ -9,12 +9,18 @@
 #include <utility>
 #include <vector>
 
+#include "imgui.h"
+#include "launcher_style.h"
 #include "games.h"
+#include "name_entry.h"
 #include "profiles.h"
 
-struct ImFont;
-
+struct ImDrawList;
 namespace coreoflight {
+
+// A profile's round picture, as every screen shows it: the one picked, else its default (DefaultProfilePicture), else the
+// portal's emblem on the profile's colour.
+void DrawProfilePicture(ImDrawList* dl, const Profile& p, ImVec2 center, float radius);
 
 class ProfilesScreen {
  public:
@@ -31,10 +37,12 @@ class ProfilesScreen {
   void Load();
   void DrawCard(size_t index, float x, float y, float w, float h, bool selected);
   void StartPictureChoice();
-  void Message(const std::string& text);
+  void DrawPictureChoice(ImDrawList* dl, float width, float height, float u);
+  void Message(const std::string& text, NoticeKind kind = NoticeKind::kGood);
 
   ImFont* regular_ = nullptr;
   ImFont* bold_ = nullptr;
+  HintBar hint_bar_;  // the hints at the bottom
   bool german_ = false;
   bool open_ = false;
   bool changed_ = false;
@@ -48,14 +56,24 @@ class ProfilesScreen {
   size_t selected_ = 0;  // profiles_.size() is the "new profile" card
   Mode mode_ = Mode::kList;
   bool delete_chosen_ = false;  // kDelete: the delete button is chosen (the keep button is first)
-  char name_[64] = {};
-  bool focus_name_ = false;
-  // The on-screen keyboard of kName: the key the pad is on, capitals (on for the first letter).
-  int osk_row_ = 1, osk_col_ = 0;
-  bool osk_caps_ = true;
-  std::vector<std::pair<uint16_t, uint16_t>> pictures_;  // the choice for kPicture
-  size_t picture_ = 0;
+  NameEntry name_entry_;  // kName
+  // The choice for kPicture: the profile's own figures, then a tab for each game: its own figures, and the older ones
+  // as this game shows them.
+  struct PictureChoice {
+    uint16_t id, variant;
+    std::string game;  // Profile::picture_game
+    std::string name;
+    std::filesystem::path file;
+  };
+  struct PictureTab {
+    std::string label;
+    std::vector<PictureChoice> pictures;
+  };
+  std::vector<PictureTab> picture_tabs_;
+  size_t picture_tab_ = 0;
+  int picture_ = 0, picture_scroll_ = 0;
   std::string message_;
+  NoticeKind message_kind_ = NoticeKind::kGood;
   double message_until_ = 0;
 };
 

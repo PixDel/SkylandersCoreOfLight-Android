@@ -13,6 +13,10 @@
 param([Parameter(Mandatory = $true)][string]$Docs, [Parameter(Mandatory = $true)][string]$Out,
       [Parameter(Mandatory = $true)][string]$Keys, [string]$Extra = "", [string]$Exe = "",
       [string]$Size = "", [int]$X = 0)
+# An unknown key name ended a run in the middle, its later pictures missing (RETURN for ENTER, 2026-12-15): said first.
+$known = "^(LEFT|UP|RIGHT|DOWN|ENTER|ESC|BACK|SPACE|TAB|HOME|END|PAGEUP|PAGEDOWN|F2|[A-Z0-9]|\d+|(shot|wait|move|click|rclick|wheel):.+)$"
+$bad = @($Keys.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ -notmatch $known })
+if ($bad) { throw "unknown keys: $($bad -join ', ') (names: LEFT UP RIGHT DOWN ENTER ESC BACK SPACE TAB HOME END PAGEUP PAGEDOWN F2, a letter, a key number)" }
 $exe = if ($Exe) { $Exe } else { (Resolve-Path (Join-Path $PSScriptRoot "..\..\out\build\release\coreoflight.exe")).Path }
 if ($Docs -match '\\Documents\\?$') { throw "-Docs must be a scratch folder, not the real Documents" }
 Add-Type -AssemblyName System.Drawing
@@ -54,7 +58,14 @@ foreach ($root in "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall", "
 . (Join-Path $PSScriptRoot "gpu_claim.ps1")
 $gpuClaim = Enter-GpuClaim "launcher test"
 try {
-$p = Start-Process -FilePath $exe -ArgumentList "--offline --documents=$Docs $Extra" -PassThru
+# Off screen it never takes the keyboard either: on 2026-12-22 it had the focus while the PC's owner typed, and their Enter
+# started a game. A launcher from before 0.8.0-beta.6 has no --test_window and would end on it.
+$quiet = ""
+if ($X -ge 10000) {
+  if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)).Contains("--test_window")) { $quiet = "--test_window" }
+  else { Write-Warning "this launcher has no --test_window: it takes the keyboard while it runs" }
+}
+$p = Start-Process -FilePath $exe -ArgumentList "--offline $quiet --documents=$Docs $Extra" -PassThru
 Start-Sleep -Seconds 3
 for ($i = 0; $i -lt 30; $i++) { $p.Refresh(); $h = $p.MainWindowHandle; if ($h -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 500 }
 Start-Sleep -Seconds 1
@@ -66,12 +77,15 @@ function Shot([string]$name) {
   [W5]::PrintWindow($h, $dc, 3) | Out-Null
   $g.ReleaseHdc($dc); $g.Dispose(); $bmp.Save((Join-Path $Out "$name.png")); $bmp.Dispose()
 }
-$names = @{ "LEFT" = 37; "UP" = 38; "RIGHT" = 39; "DOWN" = 40; "ENTER" = 13; "ESC" = 27; "BACK" = 8; "SPACE" = 32; "TAB" = 9 }
+$names = @{ "LEFT" = 37; "UP" = 38; "RIGHT" = 39; "DOWN" = 40; "ENTER" = 13; "ESC" = 27; "BACK" = 8; "SPACE" = 32; "TAB" = 9;
+            "HOME" = 36; "END" = 35; "PAGEUP" = 33; "PAGEDOWN" = 34; "F2" = 113 }
 foreach ($k in $Keys.Split(",")) {
   $k = $k.Trim()
   if ($k.StartsWith("shot:")) { Start-Sleep -Milliseconds 700; Shot $k.Substring(5); continue }
   if ($k.StartsWith("wait:")) { Start-Sleep -Milliseconds ([int]$k.Substring(5)); continue }
-  # Mouse, in client pixels: move:x;y, click:x;y (left button), wheel:n (notches, + up).
+  # Mouse, in client pixels: move:x;y, click:x;y (left button), wheel:n (notches, + up). Posted messages: ImGui's Win32
+  # backend takes the real cursor while the launcher has focus, so a click: on a list row chose nothing (2026-12-18,
+  # six runs on the Saves screen). For clicks that must land, rclick (below).
   if ($k -match '^(move|click):(\d+);(\d+)$') {
     $lp = [IntPtr](([int]$Matches[3] -shl 16) -bor [int]$Matches[2])
     [W5]::PostMessage($h, 0x200, [IntPtr]0, $lp) | Out-Null
@@ -105,7 +119,7 @@ foreach ($k in $Keys.Split(",")) {
     Start-Sleep -Milliseconds 400
     continue
   }
-  $vk = if ($names.ContainsKey($k.ToUpper())) { $names[$k.ToUpper()] } elseif ($k -match '^\d+$') { [int]$k } else { [int][char]$k.ToUpper() }
+  $vk = if ($names.ContainsKey($k.ToUpper())) { $names[$k.ToUpper()] } elseif ($k -match '^\d\d+$') { [int]$k } else { [int][char]$k.ToUpper() }
   [W5]::PostMessage($h, 0x100, [IntPtr]$vk, [IntPtr]0) | Out-Null
   Start-Sleep -Milliseconds 120
   [W5]::PostMessage($h, 0x101, [IntPtr]$vk, [IntPtr]0xC0000001) | Out-Null

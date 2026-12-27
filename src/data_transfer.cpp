@@ -7,6 +7,7 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string_view>
 #include <thread>
 
@@ -14,11 +15,14 @@
 #include "hub_log.h"
 #include "platform.h"
 #include "portal/data_folder.h"
+#include "portal/figure_file.h"
+#include "portal/shared_files.h"
 #include "profiles.h"
 #include "saves.h"
 
 namespace coreoflight {
 namespace fs = std::filesystem;
+namespace sp = skylanders::portal;
 
 namespace {
 
@@ -26,15 +30,25 @@ namespace {
 // skylanders-portal data_folder.h), and its files that are. Below them, folders the games make
 // again are left out: shader caches, pictures, HD texture packs.
 constexpr std::string_view kDataFolders[] = {"Figures", "Backups", "Profiles", "Spyro's Adventure", "Giants",
-                                             "Swap Force", "Trap Team", "SuperChargers", "Imaginators"};
+                                             "Swap Force", "Trap Team", "SuperChargers", "Imaginators",
+                                             // The title updates keep their saves apart (skylanders-portal
+                                             // xex/title_update.h, 2026-12-15): the games that have an update exe
+                                             // (maintainer/skylanders.py, "_update").
+                                             "Trap Team Update", "SuperChargers Update", "Imaginators Update"};
 constexpr std::string_view kDataFiles[] = {"coreoflight.toml", "playtime.txt", "owned.txt"};
-constexpr std::string_view kLeftOut[] = {"cache", "Pictures", "Textures"};
+// .one_copy.lock: the Linux claim of a game's folder (skylanders-portal one_copy), the pid of a copy that ran.
+// shared_progress.lock: who uses a figures folder right now (skylanders-portal figures_folder_use.h).
+constexpr std::string_view kFolderLock = "shared_progress.lock";
+constexpr std::string_view kLeftOut[] = {"cache", "Pictures", "Textures", ".one_copy.lock", kFolderLock};
 // Inside the ZIP: says it is an export of this launcher.
 constexpr char kMarker[] = "Core of Light export.txt";
 constexpr char kImportedSettings[] = "Imported settings";
 // A one-game file's marker line naming its game (Game::key), and the folder every save of a game is in
 // (saves.h: <user data>\B13EBABEBABEBABE\<title id>\...): a "Save/" name must start there.
 constexpr std::string_view kGameLine = "game: ";
+// A marker's line in our own saves with everything done: the game's options come along and replace the ones here. Swap
+// Force, SuperChargers and Imaginators keep the toy collection in there. The launcher's own exports never have it.
+constexpr std::string_view kOptionsLine = "\noptions: replace\n";
 constexpr char kSaveRoot[] = "B13EBABEBABEBABE";
 
 std::string Utf8(const fs::path& p) {
@@ -43,6 +57,28 @@ std::string Utf8(const fs::path& p) {
 }
 
 fs::path FromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+
+// The figures folder a file of the data folder is in (Figures, or a profile's Profiles\<name>\Figures), empty
+// for any other file; the figures' backups (Backups\Figures) are no figures of the player's.
+fs::path FiguresDirOf(const fs::path& relative) {
+  if (relative.empty() || !sp::IsFigureFileName(relative)) return {};
+  const std::vector<fs::path> parts(relative.begin(), relative.end());
+  if (parts.size() >= 2 && parts[0] == "Figures") return SkylandersDir() / parts[0];
+  if (parts.size() >= 4 && parts[0] == "Profiles" && parts[2] == "Figures") {
+    return SkylandersDir() / parts[0] / parts[1] / parts[2];
+  }
+  return {};
+}
+
+bool AnyFigureIn(const fs::path& figures_dir) {
+  std::error_code ec;
+  for (fs::recursive_directory_iterator it(figures_dir, fs::directory_options::skip_permission_denied, ec), end; it != end;
+       it.increment(ec)) {
+    if (ec) break;
+    if (it->is_regular_file(ec) && sp::IsFigureFileName(it->path())) return true;
+  }
+  return false;
+}
 
 uint32_t Crc32(const std::vector<char>& data) { return coreoflight::Crc32(data.data(), data.size()); }
 
@@ -284,7 +320,7 @@ void DataTransfer::StartExportGame(size_t game, const Found& found, bool figures
   const Profile profile = ActiveProfile();
   const Game info = AllGames()[game];
   const fs::path exe = found.exe;
-  const fs::path user_data = profile.root / GameFolderName(exe);
+  const fs::path user_data = GameDataFolder(profile, exe);
   const fs::path figures_dir = figures ? ProfileFiguresDir(profile) : fs::path();
   std::thread([shared, profile, info, exe, user_data, figures_dir, german] {
     std::string summary;
@@ -310,18 +346,24 @@ void DataTransfer::StartExportGame(size_t game, const Found& found, bool figures
       }
       // Each save folder's files and its header, named by their place in the game's user data. A file
       // that can't be read stops the export: half a save would be worse than none.
-      for (const SaveSlot& slot : slots) {
-        if (!ok) break;
-        if (slot.options) continue;  // the game's options belong to the PC it runs on
+      auto add = [&](const SaveSlot& save) {
         std::error_code ec;
-        for (fs::recursive_directory_iterator it(slot.folder, ec), end; ok && it != end; it.increment(ec)) {
+        for (fs::recursive_directory_iterator it(save.folder, ec), end; ok && it != end; it.increment(ec)) {
           if (ec) break;
           if (!it->is_regular_file(ec)) continue;
           ok = ReadAll(it->path(), bytes) && zip.Add("Save/" + Utf8(it->path().lexically_relative(user_data)), bytes);
         }
         ok = ok && !ec;
-        if (ok && fs::is_regular_file(slot.header, ec)) {
-          ok = ReadAll(slot.header, bytes) && zip.Add("Save/" + Utf8(slot.header.lexically_relative(user_data)), bytes);
+        if (ok && fs::is_regular_file(save.header, ec)) {
+          ok = ReadAll(save.header, bytes) && zip.Add("Save/" + Utf8(save.header.lexically_relative(user_data)), bytes);
+        }
+      };
+      for (const SaveSlot& slot : slots) {
+        if (!ok) break;
+        if (slot.options) continue;  // the game's options belong to the PC it runs on
+        add(slot);
+        for (const SaveSlot& photo : PhotosOf(slot)) {
+          if (ok) add(photo);
         }
         ++saves;
       }
@@ -330,7 +372,7 @@ void DataTransfer::StartExportGame(size_t game, const Found& found, bool figures
         for (fs::recursive_directory_iterator it(figures_dir, fs::directory_options::skip_permission_denied, ec), end;
              ok && it != end; it.increment(ec)) {
           if (ec) break;
-          if (!it->is_regular_file(ec) || !ReadAll(it->path(), bytes)) continue;
+          if (!it->is_regular_file(ec) || LeftOut(it->path().filename()) || !ReadAll(it->path(), bytes)) continue;
           ok = zip.Add("Figures/" + Utf8(it->path().lexically_relative(figures_dir)), bytes);
           ++figure_files;
         }
@@ -374,9 +416,12 @@ bool DataTransfer::PlanImport(const fs::path& file, const std::vector<Found>& ga
   german_ = german;
   items_.clear();
   settings_differ_.clear();
+  figures_differ_.clear();
   one_game_ = -1;
   one_game_saves_ = one_game_saves_here_ = 0;
   one_game_exe_.clear();
+  game_exes_.clear();
+  for (const Found& game : games) game_exes_.push_back(game.exe);
   import_file_ = file;
   std::vector<char> zip;
   if (!ReadAll(file, zip) || zip.size() < 22) {
@@ -421,7 +466,7 @@ bool DataTransfer::PlanImport(const fs::path& file, const std::vector<Found>& ga
     if (data_at + size > zip.size()) return std::string();
     return std::string(zip.data() + data_at, size);
   };
-  bool marker = false;
+  bool marker = false, with_options = false;
   std::string game_key;  // a one-game file's game (its marker's "game: " line)
   size_t at = dir_at;
   for (uint32_t i = 0; i < count; ++i) {
@@ -446,13 +491,14 @@ bool DataTransfer::PlanImport(const fs::path& file, const std::vector<Found>& ga
         const size_t from = line + 1 + kGameLine.size();
         game_key = text.substr(from, text.find('\n', from) - from);
       }
+      with_options = text.find(kOptionsLine) != std::string::npos;
       continue;
     }
     if (name.empty() || name.back() == '/') continue;  // a folder entry (a ZIP packed again elsewhere)
     if (method != 0 || size != usize) {
       // Packed again with compression (by Windows or another tool): this launcher only reads its own.
-      error = german ? "Die Datei wurde neu gepackt; nimm bitte die Datei, wie der Export sie gemacht hat."
-                     : "The file was packed again; please take it as the export made it.";
+      error = german ? "Die Datei wurde neu gepackt; nimm bitte die Originaldatei vom Export."
+                     : "The file was packed again; please use the original one from the export.";
       return false;
     }
     Item item;
@@ -463,20 +509,27 @@ bool DataTransfer::PlanImport(const fs::path& file, const std::vector<Found>& ga
     fs::path relative;
     if (name.starts_with("Skylanders/") && SafeRelative(name.substr(11), relative)) {
       item.target = SkylandersDir() / relative;
+      item.figures_dir = FiguresDirOf(relative);
     } else if (name.starts_with("Settings/") && SafeRelative(name.substr(9), relative) &&
                !relative.has_parent_path() && relative.extension() == ".toml") {
       item.settings = true;
       item.target = settings_target(Utf8(relative), item.game);
     } else if (name.starts_with("Save/") && SafeRelative(name.substr(5), relative) &&
                Utf8(*relative.begin()) == kSaveRoot) {
-      // A one-game file's save file: its place below the game's user data, set once the game is known.
+      // A one-game file's save file: its place below the game's user data, set once the game is known. The game's
+      // options stay the ones of this PC (launchers up to 0.8.0-beta.7 put Spyro's Adventure's into the file), unless
+      // the marker says otherwise: they are taken out below, once the marker is read.
+      item.options = IsOptionsFolder(Utf8(relative.parent_path().filename())) || IsOptionsFolder(Utf8(relative.stem()));
       item.save = true;
       item.target = relative;
     } else if (name.starts_with("Figures/") && SafeRelative(name.substr(8), relative)) {
       item.target = ProfileFiguresDir(ActiveProfile()) / relative;
+      if (sp::IsFigureFileName(relative)) item.figures_dir = ProfileFiguresDir(ActiveProfile());
     } else {
       continue;  // not one of the export's files
     }
+    if (item.target.filename() == fs::path(kFolderLock)) continue;
+    item.notes = item.target.filename() == sp::SharedNotesFile({}).filename();
     items_.push_back(std::move(item));
   }
   if (!marker) {
@@ -484,6 +537,7 @@ bool DataTransfer::PlanImport(const fs::path& file, const std::vector<Found>& ga
     items_.clear();
     return false;
   }
+  if (!with_options) std::erase_if(items_, [](const Item& item) { return item.options; });
   // A one-game file: its game must be set up here (its saves go into that game's user data).
   if (!game_key.empty()) {
     for (size_t i = 0; i < AllGames().size() && i < games.size(); ++i) {
@@ -504,15 +558,15 @@ bool DataTransfer::PlanImport(const fs::path& file, const std::vector<Found>& ga
     }
     one_game_exe_ = games[size_t(one_game_)].exe;
     const Profile profile = ActiveProfile();
-    const fs::path user_data = profile.root / GameFolderName(one_game_exe_);
-    std::vector<std::string> in_file;  // the save folders in the file: <title id>/00000001/<save>
+    const fs::path user_data = GameDataFolder(profile, one_game_exe_);
+    std::vector<std::string> in_file;  // the save folders in the file: <title id>/00000001/<save>, photos not counted
     for (Item& item : items_) {
       if (!item.save) continue;
       std::vector<std::string> parts;
       for (const fs::path& part : item.target) parts.push_back(Utf8(part));
-      if (parts.size() >= 4 && parts[2] == "00000001") {
+      if (parts.size() >= 4 && parts[2] == "00000001" && !IsPhotoFolder(parts[3])) {
         const std::string key = parts[1] + "/" + parts[3];
-        if (std::find(in_file.begin(), in_file.end(), key) == in_file.end()) in_file.push_back(key);
+        if (!item.options && std::find(in_file.begin(), in_file.end(), key) == in_file.end()) in_file.push_back(key);
       }
       item.target = user_data / item.target;
     }
@@ -531,22 +585,24 @@ bool DataTransfer::PlanImport(const fs::path& file, const std::vector<Found>& ga
     items_.clear();
     return false;
   }
-  // The games whose settings file is there and differs (the question before the import).
+  // The games whose settings file, and the figures whose file, is there and differs (the questions before the import).
   for (const Item& item : items_) {
-    if (!item.settings || item.game.empty()) continue;
+    const bool figure = !item.figures_dir.empty();
+    if (!figure && (!item.settings || item.game.empty())) continue;
     std::vector<char> there;
-    if (!ReadAll(item.target, there)) continue;
+    if (!ReadAll(Long(item.target), there)) continue;
     if (uint64_t(item.offset) + 30 > zip.size()) continue;
     const uint32_t data_at = item.offset + 30 + Get16(bytes + item.offset + 26) + Get16(bytes + item.offset + 28);
     if (uint64_t(data_at) + item.size > zip.size()) continue;
     if (there.size() != item.size || !std::equal(there.begin(), there.end(), zip.begin() + data_at)) {
-      settings_differ_.push_back(item.game);
+      if (figure) figures_differ_.push_back(Utf8(item.target.stem()));
+      else settings_differ_.push_back(item.game);
     }
   }
   return true;
 }
 
-void DataTransfer::StartImport(bool replace_settings) {
+void DataTransfer::StartImport(bool replace_settings, bool replace_figures) {
   auto shared = std::make_shared<Shared>();
   shared_ = shared;
   const auto items = items_;
@@ -555,10 +611,11 @@ void DataTransfer::StartImport(bool replace_settings) {
   const int one_game = one_game_;
   const size_t one_game_saves = one_game_saves_;
   const fs::path one_game_exe = one_game_exe_;
+  const auto exes = game_exes_;
   const Profile profile = ActiveProfile();
-  std::thread([shared, items, file, german, replace_settings, one_game, one_game_saves, one_game_exe, profile] {
+  std::thread([shared, items, file, german, replace_settings, replace_figures, one_game, one_game_saves, one_game_exe, exes, profile] {
     std::vector<char> zip;
-    size_t added = 0, same = 0, replaced = 0, waiting = 0, backed_up = 0, save_files = 0;
+    size_t added = 0, same = 0, replaced = 0, figures_replaced = 0, waiting = 0, backed_up = 0, save_files = 0;
     std::vector<std::string> kept, broken;
     auto stop = [&](const std::string& log, const char* en, const char* de) {
       HubWarn("data import of one game: " + log + ", nothing changed");
@@ -569,15 +626,15 @@ void DataTransfer::StartImport(bool replace_settings) {
     // A one-game file (#161): its saves replace that game's saves here, all or nothing (code review t18,
     // 2026-11-26: removing the old ones first and writing after could leave the game with none). In turn:
     //  1. every entry of the file read and its CRC checked (a damaged file changes nothing);
-    //  2. each save here copied into the backups (one that fails stops it; RT on the card puts one back);
+    //  2. each save here copied into the backups, its photos with it (one that fails stops it; RT on the card puts
+    //     one back);
     //  3. the file's saves written into "import-new" beside them (a full disk stops it here);
     //  4. the swap: the saves here moved into "import-old", the new ones moved in. A move that fails (a save
     //     in use, the game started some other way) is undone with every move before it;
     //  5. "import-old" and "import-new" deleted.
     if (one_game >= 0) {
       const Game& game = AllGames()[size_t(one_game)];
-      const std::vector<SaveSlot> slots = ListSaves(profile, one_game_exe);
-      const fs::path user_data = profile.root / GameFolderName(one_game_exe);
+      const fs::path user_data = GameDataFolder(profile, one_game_exe);
       const fs::path stage = user_data / "import-new", holding = user_data / "import-old";
       auto entry = [&](const Item& item) -> const char* {  // an entry's bytes in `zip`, nullptr if it doesn't fit
         const auto* bytes = reinterpret_cast<const unsigned char*>(zip.data());
@@ -597,16 +654,43 @@ void DataTransfer::StartImport(bool replace_settings) {
              "Nichts importiert: Die Datei ist besch\xC3\xA4" "digt.");
         return;
       }
+      // A save the game crashed writing: the whole one first, so that is what the backup has, and the game's next
+      // start has nothing to put over the imported ones (#255).
+      auto no_backup = [&] {
+        stop("a backup failed (" + LastSaveError() + ")",
+             "Nothing imported: your saves couldn't be backed up first. Is the game running? Close it and try again.",
+             "Nichts importiert: Deine Spielst\xC3\xA4nde lie\xC3\x9F" "en sich vorher nicht sichern. L\xC3\xA4uft das "
+             "Spiel? Schlie\xC3\x9F" "e es und versuch es noch einmal.");
+      };
+      if (!PutBackUnfinishedSaves(profile, one_game_exe)) {
+        no_backup();
+        return;
+      }
+      std::vector<SaveSlot> slots = ListSaves(profile, one_game_exe);
+      // The options here stay, unless the file brings that very save: then they go the way of the saves, backup first.
+      std::erase_if(slots, [&](const SaveSlot& slot) {
+        return slot.options && std::none_of(items.begin(), items.end(), [&](const Item& item) {
+          const fs::path inside = item.options ? item.target.lexically_relative(slot.folder) : fs::path();
+          return !inside.empty() && *inside.begin() != "..";
+        });
+      });
       for (const SaveSlot& slot : slots) {
-        if (slot.options) continue;
         if (!BackupSave(profile, game, slot, "before-import")) {
-          stop("a backup failed (" + LastSaveError() + ")",
-               "Nothing imported: your saves couldn't be backed up first. Is the game running? Close it and try again.",
-               "Nichts importiert: Deine Spielst\xC3\xA4nde lie\xC3\x9F" "en sich nicht erst sichern. L\xC3\xA4uft das "
-               "Spiel? Schlie\xC3\x9F" "e es und versuch es noch einmal.");
+          no_backup();
           return;
         }
         ++backed_up;
+      }
+      // Imaginators' photos go with their save; those whose save is gone too, or the new save's would be mixed with them.
+      std::vector<SaveSlot> photos = PhotosWithoutSlot(profile, one_game_exe);
+      for (const SaveSlot& photo : photos) {
+        if (!BackupSave(profile, game, photo, "before-import")) {
+          no_backup();
+          return;
+        }
+      }
+      for (const SaveSlot& slot : slots) {
+        for (SaveSlot& photo : PhotosOf(slot)) photos.push_back(std::move(photo));
       }
       std::error_code ec;
       fs::remove_all(Long(stage), ec);  // left by an import that was cut off
@@ -648,14 +732,15 @@ void DataTransfer::StartImport(bool replace_settings) {
         return true;
       };
       bool swapped = true;
-      for (const SaveSlot& slot : slots) {
-        if (!swapped) break;
-        if (slot.options) continue;
-        swapped = move(slot.folder, holding / slot.folder.lexically_relative(user_data));
-        if (swapped && fs::exists(Long(slot.header), ec)) {
-          swapped = move(slot.header, holding / slot.header.lexically_relative(user_data));
+      auto move_out = [&](const SaveSlot& save) {
+        if (!swapped) return;
+        swapped = move(save.folder, holding / save.folder.lexically_relative(user_data));
+        if (swapped && fs::exists(Long(save.header), ec)) {
+          swapped = move(save.header, holding / save.header.lexically_relative(user_data));
         }
-      }
+      };
+      for (const SaveSlot& slot : slots) move_out(slot);
+      for (const SaveSlot& photo : photos) move_out(photo);
       for (const fs::path& unit : units) {
         if (!swapped) break;
         swapped = move(stage / unit, user_data / unit);
@@ -680,10 +765,20 @@ void DataTransfer::StartImport(bool replace_settings) {
       fs::remove_all(Long(stage), ec);
       zip.clear();
     }
+    // The figures replaced, by their folder: they stay out of the games' Shared progress, as one restored from a backup in
+    // a game, or the next game would write the shared level over them.
+    // Notes that come with the file (`with_notes`) are about the figures in it: they only go into a folder without any
+    // figure. Elsewhere the figures here would be counted against another PC's, and their gold could look spent.
+    std::map<fs::path, std::vector<fs::path>> left_out;
+    std::vector<fs::path> with_notes;
+    for (const Item& item : items) {
+      if (item.notes && !AnyFigureIn(item.target.parent_path())) with_notes.push_back(item.target);
+    }
     if (ReadAll(file, zip)) {
       const auto* bytes = reinterpret_cast<const unsigned char*>(zip.data());
       for (const Item& item : items) {
         if (item.save) continue;  // a one-game file's saves: swapped in above
+        if (item.notes && std::find(with_notes.begin(), with_notes.end(), item.target) == with_notes.end()) continue;
         if (uint64_t(item.offset) + 30 > zip.size() || Get32(bytes + item.offset) != 0x04034B50) {
           broken.push_back(item.name);
           continue;
@@ -706,8 +801,18 @@ void DataTransfer::StartImport(bool replace_settings) {
           ++same;
           continue;
         }
-        if (exists && !(item.settings && replace_settings && !item.game.empty())) {
+        const bool figure = !item.figures_dir.empty() && replace_figures;
+        if (exists && !figure && !item.notes && !(item.settings && replace_settings && !item.game.empty())) {
           kept.push_back(item.settings && !item.game.empty() ? item.game : Utf8(item.target.filename()));
+          continue;
+        }
+        // The figure here goes into its backups first, where the portal menu in the game can put it back; one that
+        // can't be copied stays as it is (#279). Something of another size in the file is no figure.
+        if (exists && figure &&
+            (data.size() != sp::kFigureSize ||
+             sp::BackUpFigureFile(item.target, sp::FigureBackupDir(item.target, item.figures_dir)).empty())) {
+          HubWarn("data import: a figure couldn't be backed up, kept as it is");
+          kept.push_back(Utf8(item.target.filename()));
           continue;
         }
         fs::create_directories(target.parent_path(), ec);
@@ -720,7 +825,9 @@ void DataTransfer::StartImport(bool replace_settings) {
             continue;
           }
         }
-        if (exists) {
+        if (exists && figure) {
+          ++figures_replaced;
+        } else if (exists && !item.notes) {
           // A game's settings, replaced as asked: the old one kept beside it.
           fs::copy_file(target, fs::path(target) += ".before-import", fs::copy_options::overwrite_existing, ec);
           ++replaced;
@@ -733,11 +840,19 @@ void DataTransfer::StartImport(bool replace_settings) {
         if (ec) {
           fs::remove(temp, ec);
           broken.push_back(item.name);
+        } else if (exists && figure) {
+          left_out[item.figures_dir].push_back(item.target);
         }
       }
     } else {
       broken.push_back(Utf8(file.filename()));
     }
+    bool all_left_out = true;
+    const bool shares = AnySharesProgress(exes);  // after the import: it may have brought the setting
+    for (const auto& [figures_dir, files] : left_out) {
+      all_left_out = sp::LeaveOutOfSharedProgress(files, figures_dir, shares) && all_left_out;
+    }
+    if (!all_left_out) HubWarn("data import: shared_progress.txt is damaged or can't be written, not every replaced figure is left out");
     // Short: the toast is one line. The numbers that are 0 are left out.
     char line[400];
     std::string summary;
@@ -746,13 +861,13 @@ void DataTransfer::StartImport(bool replace_settings) {
       const Game& game = AllGames()[size_t(one_game)];
       std::snprintf(line, sizeof(line),
                     german ? "%s: Die Spielst\xC3\xA4nde aus der Datei sind drin (%zu)."
-                           : "%s: the file's saves are in (%zu).",
+                           : "%s: the saves from the file are imported (%zu).",
                     german ? game.name_de : game.name_en, one_game_saves);
       summary = line;
       if (backed_up) {
         std::snprintf(line, sizeof(line),
-                      german ? " Deine bisherigen sind in den Kopien (%zu, RT auf der Karte)."
-                             : " Yours are in the copies (%zu, RT on its card).",
+                      german ? " Deine bisherigen sind gesichert (%zu, RT auf der Karte)."
+                             : " Yours are in the backups (%zu, RT on its card).",
                       backed_up);
         summary += line;
       }
@@ -775,15 +890,31 @@ void DataTransfer::StartImport(bool replace_settings) {
       }
       summary += line;
     }
+    if (figures_replaced) {
+      std::snprintf(line, sizeof(line),
+                    german ? " %zu Figuren ersetzt (deine liegen in Backups)." : " %zu figures replaced (yours are in Backups).",
+                    figures_replaced);
+      summary += line;
+    }
+    if (!all_left_out) {
+      summary += german ? " Die Spiele geben ihnen vielleicht wieder den geteilten Fortschritt: shared_progress.txt im Figurenordner "
+                          "ist besch\xC3\xA4" "digt oder gesperrt."
+                        : " The games may give them the shared progress again: shared_progress.txt in the figures folder is damaged "
+                          "or locked.";
+    }
     if (!kept.empty()) {
-      summary += german ? " Behalten (deins ist anders): " : " Kept (yours differ): ";
-      for (size_t i = 0; i < kept.size() && i < 3; ++i) summary += (i ? ", " : "") + kept[i];
-      if (kept.size() > 3) summary += ", ...";
-      summary += ".";
+      // How many, not which: their file names told a player nothing and made the message three lines long.
+      if (kept.size() == 1) {
+        summary += german ? " 1 Datei ist bei dir anders, deine bleibt." : " 1 file differs here, yours stays.";
+      } else {
+        std::snprintf(line, sizeof(line), german ? " %zu Dateien sind bei dir anders, deine bleiben." : " %zu files differ here, yours stay.",
+                      kept.size());
+        summary += line;
+      }
     }
     if (waiting) {
-      summary += german ? " Einstellungen nicht eingerichteter Spiele warten, bis sie eingerichtet sind: dann noch einmal importieren."
-                        : " Settings of games not set up yet wait until they are: then import again.";
+      summary += german ? " Ein paar Spiele sind noch nicht eingerichtet: danach f\xC3\xBCr ihre Einstellungen noch einmal importieren."
+                        : " Some games aren't set up yet: set them up, then import again for their settings.";
     }
     if (!broken.empty()) {
       summary += german ? " Nicht lesbar: " : " Couldn't read: ";
@@ -792,10 +923,10 @@ void DataTransfer::StartImport(bool replace_settings) {
     }
     char log[320];
     std::snprintf(log, sizeof(log),
-                  "data import%s%s: %zu new, %zu same, %zu settings replaced, %zu kept, %zu waiting, %zu broken, "
+                  "data import%s%s: %zu new, %zu same, %zu settings replaced, %zu figures replaced, %zu kept, %zu waiting, %zu broken, "
                   "%zu save files, %zu saves backed up first",
                   one_game >= 0 ? " of one game: " : "", one_game >= 0 ? AllGames()[size_t(one_game)].key : "", added,
-                  same, replaced, kept.size(), waiting, broken.size(), save_files, backed_up);
+                  same, replaced, figures_replaced, kept.size(), waiting, broken.size(), save_files, backed_up);
     HubLog(log);
     std::lock_guard lock(shared->mutex);
     shared->summary = summary;

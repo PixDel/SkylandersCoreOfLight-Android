@@ -70,7 +70,7 @@ if (-not $JavaHome) {
 }
 $env:JAVA_HOME = $JavaHome
 if (-not (Test-Path (Join-Path $Root "android\local.properties"))) {
-    "sdk.dir=$($Sdk -replace '\','/')" | Set-Content -Encoding ascii (Join-Path $Root "android\local.properties")
+    "sdk.dir=$($Sdk -replace '\\','/')" | Set-Content -Encoding ascii (Join-Path $Root "android\local.properties")
 }
 Push-Location (Join-Path $Root "android")
 try {

@@ -7,10 +7,13 @@
 #include <map>
 
 #include "games.h"
+#include "hub_log.h"
 #include "platform.h"
 #include "portal/data_folder.h"
 #include "portal/figure_catalog.h"
 #include "portal/figure_file.h"
+#include "portal/figure_stats.h"
+#include "profile_rules.h"
 
 namespace coreoflight {
 namespace {
@@ -47,6 +50,14 @@ bool ParsePicture(const std::string& text, Profile& p) {
 std::string PictureText(const Profile& p) {
   if (!p.has_picture) return {};
   return std::to_string(p.picture_id) + "-" + std::to_string(p.picture_variant);
+}
+
+// The game the picture is from stands in a line of its own, so a launcher from before 2026-12-17 still reads the
+// picture (and shows the own game's).
+void ParsePictureGame(const std::string& text, Profile& p) {
+  for (const Game& game : AllGames()) {
+    if (p.has_picture && text == game.name_en) p.picture_game = text;
+  }
 }
 
 // Rewrites `key = value` in an ini file, keeping its other lines.
@@ -103,6 +114,7 @@ std::vector<Profile> LoadProfiles(bool german) {
   main.name = get("main_name");
   if (main.name.empty()) main.name = german ? "Hauptprofil" : "Main profile";
   ParsePicture(get("main_picture"), main);
+  ParsePictureGame(get("main_picture_game"), main);
   main.root = SkylandersDir();
   profiles.push_back(main);
   std::error_code ec;
@@ -120,6 +132,7 @@ std::vector<Profile> LoadProfiles(bool german) {
     if (auto it = ini.find("name"); it != ini.end()) p.name = it->second;
     if (p.name.empty()) p.name = p.id;
     if (auto it = ini.find("picture"); it != ini.end()) ParsePicture(it->second, p);
+    if (auto it = ini.find("picture_game"); it != ini.end()) ParsePictureGame(it->second, p);
     profiles.push_back(p);
   }
   g_profiles = profiles;
@@ -141,6 +154,19 @@ const Profile& ActiveProfile() {
 }
 
 bool IsMainProfile(const Profile& p) { return p.id.empty(); }
+
+std::string GivenName(const Profile& p) {
+  return IsMainProfile(p) && (p.name == "Hauptprofil" || p.name == "Main profile") ? std::string() : p.name;
+}
+
+std::string PlayerName(const Profile& p) {
+  std::string name = p.name;
+  std::erase(name, '"');  // so the command line stays whole
+  size_t keep = std::min<size_t>(name.size(), 15);
+  while (keep > 0 && keep < name.size() && (static_cast<unsigned char>(name[keep]) & 0xC0) == 0x80) --keep;
+  name.resize(keep);
+  return name;
+}
 
 void SetActiveProfile(const Profile& p) {
   for (size_t i = 0; i < g_profiles.size(); ++i) {
@@ -169,9 +195,34 @@ std::string CreateProfile(const std::string& name) {
 
 bool SaveProfile(const Profile& p) {
   if (IsMainProfile(p)) {
-    return WriteIniValues(ProfilesDir() / kListFile, {{"main_name", p.name}, {"main_picture", PictureText(p)}});
+    return WriteIniValues(ProfilesDir() / kListFile, {{"main_name", p.name},
+                                                      {"main_picture", PictureText(p)},
+                                                      {"main_picture_game", p.has_picture ? p.picture_game : ""}});
   }
-  return WriteIniValues(p.root / kProfileFile, {{"name", p.name}, {"picture", PictureText(p)}});
+  return WriteIniValues(p.root / kProfileFile, {{"name", p.name},
+                                                {"picture", PictureText(p)},
+                                                {"picture_game", p.has_picture ? p.picture_game : ""}});
+}
+
+fs::path ProfilePicture(const Profile& p) {
+  return p.has_picture ? FigurePicture(p.picture_id, p.picture_variant, p.picture_game) : fs::path();
+}
+
+fs::path DefaultProfilePicture(const Profile& p) {
+  struct Looked {
+    uint64_t at = 0;
+    fs::path picture;
+  };
+  static std::map<std::string, Looked> cache;  // the launcher's one thread draws
+  Looked& looked = cache[p.id];
+  const uint64_t now = MonotonicMs();
+  if (looked.at && now - looked.at < 10'000) return looked.picture;
+  looked = {std::max<uint64_t>(now, 1), {}};
+  DefaultPictureGame(p.id, AllGames().size(), [&](size_t game) {
+    looked.picture = FigurePicture(AllGames()[game].hero_id, AllGames()[game].hero_variant);
+    return !looked.picture.empty();
+  });
+  return looked.picture;
 }
 
 bool DeleteProfile(const Profile& p, bool to_recycle_bin) {
@@ -196,15 +247,28 @@ fs::path ProfilePicturesDir(const Profile& p) {
   return IsMainProfile(p) ? MainFiguresDir().parent_path() / "Pictures" : p.root / "Pictures";
 }
 
+fs::path GameDataFolder(const Profile& p, const fs::path& exe) {
+  const fs::path folder = p.root / GameFolderName(exe);
+  if (!HasTitleUpdate(exe)) return folder;
+  const fs::path update = fs::path(folder) += " Update";
+  std::error_code ec;
+  return fs::is_directory(update / kSaveFolder, ec) ? update : folder;
+}
+
+bool InUpdateFolder(const Profile& p, const fs::path& folder) {
+  const fs::path relative = folder.lexically_relative(p.root);
+  return !relative.empty() && PathUtf8(*relative.begin()).ends_with(" Update");
+}
+
 bool HasSave(const Profile& p, const fs::path& exe) {
   std::error_code ec;
-  const fs::path saves = p.root / GameFolderName(exe) / kSaveFolder;
+  const fs::path saves = GameDataFolder(p, exe) / kSaveFolder;
   return fs::is_directory(saves, ec) && !fs::is_empty(saves, ec);
 }
 
 uint64_t LastSaved(const Profile& p, const fs::path& exe) {
   std::error_code ec;
-  const fs::path saves = p.root / GameFolderName(exe) / kSaveFolder;
+  const fs::path saves = GameDataFolder(p, exe) / kSaveFolder;
   uint64_t newest = 0;
   for (fs::recursive_directory_iterator it(saves, ec), end; it != end; it.increment(ec)) {
     if (ec) break;
@@ -283,11 +347,50 @@ sp::FigureData EmptiedKeepingSignature(const sp::FigureData& data) {
 
 }  // namespace
 
-sp::FigureData StartedOver(const sp::FigureData& data, bool new_serial) {
+sp::FigureData StartedOver(const sp::FigureData& data, bool new_serial, const fs::path& file) {
   const uint16_t id = sp::ReadFigureId(data), variant = sp::ReadFigureVariant(data);
   if (IsImaginatorsToy(id, variant)) return EmptiedKeepingSignature(data);
-  if (new_serial) return sp::CreateBlankFigure(id, variant);
-  return sp::CreateBlankFigure(id, variant, {data[0], data[1], data[2], data[3]});
+  sp::FigureData out = new_serial ? sp::CreateBlankFigure(id, variant)
+                                  : sp::CreateBlankFigure(id, variant, {data[0], data[1], data[2], data[3]});
+  // Asked with the catalog's variant, as the library's list asks (figures_ui.cpp), so a chase-named file with a
+  // variant the catalog doesn't know (an emulator's own) gets what the Reset dialog promised for it.
+  const sp::SkylanderInfo* info = sp::FindSkylander(id, variant);
+  const sp::SkylanderInfo* twin = sp::ChaseTwinOfFile(file, id, info ? info->variant : variant);
+  // A failed save area leaves the blank figure: still a good fresh start, as before #215.
+  if (sp::IsMadeChaseTwin(twin) && !sp::CreateFigureSaveArea(out, sp::kChaseStartGold, sp::kChaseStartXp)) {
+    HubLog("figures: " + PathUtf8(file.filename()) +
+           ": the chase figure's start (level 5, 2100 gold) could not be written, it starts at level 1");
+  }
+  return out;
+}
+
+std::vector<std::pair<uint16_t, uint16_t>> RealToys(const Profile& p) {
+  struct Toy {
+    bool read = false;
+    uint32_t number = 0;  // the first four bytes of block 0, as the games' bridge names a toy
+    std::pair<uint16_t, uint16_t> id;
+  };
+  static std::map<fs::path, Toy> cache;  // the launcher's one thread draws and loads its screens
+  std::map<uint32_t, std::pair<uint16_t, uint16_t>> toys;
+  std::error_code ec;
+  for (fs::recursive_directory_iterator it(ProfileFiguresDir(p), ec), end; it != end; it.increment(ec)) {
+    if (ec) break;
+    if (!it->is_regular_file(ec) || !IsRealToySubpath(it->path()) || !IsFigureFile(it->path())) continue;
+    Toy& toy = cache[it->path()];
+    if (!toy.read) {
+      const auto data = sp::LoadFigureFile(it->path());
+      if (!data) continue;  // being written right now, or not a figure: tried again next time
+      toy.number = uint32_t((*data)[0]) | (uint32_t((*data)[1]) << 8) | (uint32_t((*data)[2]) << 16) |
+                   (uint32_t((*data)[3]) << 24);
+      toy.id = {sp::ReadFigureId(*data), sp::ReadFigureVariant(*data)};
+      toy.read = true;
+    }
+    toys.emplace(toy.number, toy.id);
+  }
+  std::vector<std::pair<uint16_t, uint16_t>> ids;
+  for (const auto& [number, id] : toys) ids.push_back(id);
+  std::sort(ids.begin(), ids.end());
+  return ids;
 }
 
 int CopyFigures(const Profile& from, const Profile& to, bool as_new) {
@@ -306,7 +409,7 @@ int CopyFigures(const Profile& from, const Profile& to, bool as_new) {
     const auto data = sp::LoadFigureFile(it->path());
     if (!data) continue;
     fs::create_directories(dest.parent_path(), rel_ec);
-    const sp::FigureData out = as_new ? StartedOver(*data, true) : *data;
+    const sp::FigureData out = as_new ? StartedOver(*data, true, it->path()) : *data;
     if (sp::SaveFigureFileAtomic(dest, out)) ++copied;
   }
   return copied;

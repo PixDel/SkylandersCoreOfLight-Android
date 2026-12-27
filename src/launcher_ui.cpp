@@ -1,10 +1,12 @@
 #include "launcher_ui.h"
-
+#include "game_font.h"
 #include "hints.h"
 #include "touch_scroll.h"
 
+#include <utility>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <thread>
 #include <string_view>
@@ -30,12 +32,15 @@
 #include "handheld.h"
 #include "hub_log.h"
 #include "key_names.h"
+#include "launcher_style.h"
 #include "problem_report.h"
 #include "profiles.h"
 #ifdef __ANDROID__
 #include "android/android_jni.h"
 #endif
 #include "saves.h"
+#include "portal_rex/stone_portal.h"
+#include "profile_rules.h"
 #include "textures.h"
 #include "whats_new.h"
 #include "wua_unpack.h"
@@ -53,16 +58,14 @@ const ImU32 kWhite = Rgba(255, 255, 255);
 const ImU32 kDim = Rgba(180, 190, 215);
 
 // Each game's colour on its card (a plain accent, no artwork).
-const ImU32 kAccents[] = {Rgba(80, 170, 70), Rgba(230, 130, 40), Rgba(150, 90, 220),
-                          Rgba(40, 150, 220), Rgba(220, 60, 60), Rgba(240, 180, 40)};
 
 void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 col, const char* text,
           float wrap = 0.0f) {
-  dl->AddText(font, size, pos, col, text, nullptr, wrap);
+  dl->AddText(FontFor(font, text), size, pos, col, text, nullptr, wrap);
 }
 
 float TextWidth(ImFont* font, float size, const char* text) {
-  return font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
+  return FontFor(font, text)->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
 }
 
 // A hint: the controller button or the keyboard key (hints.h), and what it does.
@@ -80,40 +83,6 @@ void ButtonHint(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, const char
                 const char* label) {
   const float x = pos.x + HintGlyph(dl, font, size, pos, button, col) + size * 0.4f;
   Text(dl, font, size, {x, pos.y}, kWhite, label);
-}
-
-// The point `d` along a rounded rectangle's border, clockwise from the end of its top left corner.
-ImVec2 AlongRoundedRect(ImVec2 a, ImVec2 b, float r, float d) {
-  const float w = b.x - a.x - 2 * r, h = b.y - a.y - 2 * r, q = 1.5707963f * r;
-  const float total = 2 * (w + h) + 4 * q;
-  d = std::fmod(d, total);
-  if (d < 0) d += total;
-  if (d < w) return {a.x + r + d, a.y};
-  d -= w;
-  if (d < q) return {b.x - r + std::sin(d / r) * r, a.y + r - std::cos(d / r) * r};
-  d -= q;
-  if (d < h) return {b.x, a.y + r + d};
-  d -= h;
-  if (d < q) return {b.x - r + std::cos(d / r) * r, b.y - r + std::sin(d / r) * r};
-  d -= q;
-  if (d < w) return {b.x - r - d, b.y};
-  d -= w;
-  if (d < q) return {a.x + r - std::sin(d / r) * r, b.y - r + std::cos(d / r) * r};
-  d -= q;
-  if (d < h) return {a.x, b.y - r - d};
-  d -= h;
-  return {a.x + r - std::cos(d / r) * r, a.y + r - std::sin(d / r) * r};
-}
-
-// A spark of light with a fading tail, `head` the position of its front along a path.
-template <typename Along>
-void DrawComet(ImDrawList* dl, Along along, float head, float step, int tail, float size) {
-  for (int k = tail - 1; k >= 0; --k) {
-    const float fade = 1.0f - float(k) / float(tail);
-    dl->AddCircleFilled(along(head - float(k) * step), size * (0.35f + 0.65f * fade),
-                        Rgba(255, 236, 170, int(235 * fade * fade)));
-  }
-  dl->AddCircleFilled(along(head), size * 2.6f, Rgba(255, 215, 110, 55));
 }
 
 // The start screen's look follows morpheus284's concept (#78): a Skylands sky, framed cards, a title
@@ -172,103 +141,14 @@ void DrawSky(ImDrawList* dl, float width, float height, float u, bool animate) {
   }
 }
 
-// The portal emblem in a card's medallion: six petals round a small core.
-void DrawPortalEmblem(ImDrawList* dl, ImVec2 c, float radius, ImU32 col, ImU32 core) {
-  for (int k = 0; k < 6; ++k) {
-    const float a = float(k) * 1.0471976f - 1.5707963f;
-    const ImVec2 p{c.x + std::cos(a) * radius * 0.52f, c.y + std::sin(a) * radius * 0.52f};
-    dl->AddEllipseFilled(p, {radius * 0.48f, radius * 0.24f}, col, a, 24);
-  }
-  dl->AddCircleFilled(c, radius * 0.3f, core, 20);
-  dl->AddCircleFilled(c, radius * 0.16f, col, 16);
-}
-
-// A card's frame as in the concept: a thick steel-blue rim with a lighter outer edge, a dark line
-// inside it and the navy panel; on the chosen card a gold line along the inside of the rim.
-void DrawCardFrame(ImDrawList* dl, ImVec2 a, ImVec2 b, float r, float s, bool selected) {
-  dl->AddRectFilled(a, b, Rgba(118, 160, 222), r);
-  dl->AddRectFilled({a.x + 2 * s, a.y + 2 * s}, {b.x - 2 * s, b.y - 2 * s}, Rgba(70, 110, 178), r - 2 * s);
-  dl->AddRectFilledMultiColor({a.x + r, a.y + 2 * s}, {b.x - r, a.y + 5 * s}, Rgba(150, 190, 240, 120),
-                              Rgba(150, 190, 240, 120), Rgba(150, 190, 240, 0), Rgba(150, 190, 240, 0));
-  dl->AddRectFilled({a.x + 7 * s, a.y + 7 * s}, {b.x - 7 * s, b.y - 7 * s}, Rgba(14, 26, 58), r - 7 * s);
-  dl->AddRectFilled({a.x + 8.5f * s, a.y + 8.5f * s}, {b.x - 8.5f * s, b.y - 8.5f * s}, Rgba(30, 50, 92),
-                    r - 8.5f * s);
-  dl->AddRect(a, b, Rgba(20, 44, 96, 200), r, 0, 1.5f * s);
-  if (selected) {
-    dl->AddRect({a.x + 7.5f * s, a.y + 7.5f * s}, {b.x - 7.5f * s, b.y - 7.5f * s}, kGold, r - 7.5f * s, 0, 3 * s);
-  }
-}
-
 // The title's half width (the logo, or the stone plate without it) and its centre: the window's middle, or
 // left of the profile and the controllers at the top right when the window is narrow.
-constexpr float kLogoHeight = 196;  // the logo's height, in u
+constexpr float kLogoHeight = 130;  // the logo's height, in u (tsapZ: 152; smaller here for larger cards)
 float TitlePlateHalf(ImFont* bold, float u) {
   return std::max(kLogoHeight * u * 770.0f / 366.0f * 0.5f, TextWidth(bold, 54 * u, "CORE OF LIGHT") * 0.5f + 64 * u);
 }
 float TitlePlateCenter(ImFont* bold, float width, float badge_left, float u) {
   return std::max(TitlePlateHalf(bold, u) + 24 * u, std::min(width * 0.5f, badge_left - TitlePlateHalf(bold, u) - 24 * u));
-}
-
-// A band between two edges (`top(t)` and `bottom(t)` give their y over t = -1 .. 1, x = cx + t * half), in
-// the Skylanders logo's own look (the owner, 2026-11-16, on stone strips and separately drawn points: "als
-// hätte ich das mit Paint gemacht"): one closed outline (the top edge, the right point, the bottom edge, the
-// left point), a navy fill that gets lighter towards the top, drawn as one mesh (no seams between pieces), a
-// soft shadow under it, and a light blue rim with a thin dark line inside, as round the logo's letters.
-template <typename Top, typename Bottom>
-void DrawTitleBand(ImDrawList* dl, float cx, float half, Top top, Bottom bottom, float u) {
-  constexpr int kSteps = 64;
-  const float tip = (bottom(-1.0f) - top(-1.0f)) * 0.45f;
-  auto mid = [&](float t) { return (top(t) + bottom(t)) * 0.5f; };
-  auto outline = [&](float in) {  // `in`: how far inside the band's edge
-    std::vector<ImVec2> pts;
-    pts.reserve(2 * kSteps + 4);
-    for (int i = 0; i <= kSteps; ++i) {
-      const float t = -1.0f + 2.0f * i / kSteps;
-      pts.push_back({cx + t * half, top(t) + in});
-    }
-    pts.push_back({cx + half + tip - in * 1.8f, mid(1.0f)});
-    for (int i = kSteps; i >= 0; --i) {
-      const float t = -1.0f + 2.0f * i / kSteps;
-      pts.push_back({cx + t * half, bottom(t) - in});
-    }
-    pts.push_back({cx - half - tip + in * 1.8f, mid(-1.0f)});
-    return pts;
-  };
-  std::vector<ImVec2> shadow = outline(0);
-  for (ImVec2& p : shadow) p.y += 5 * u;
-  dl->AddPolyline(shadow.data(), int(shadow.size()), Rgba(0, 8, 28, 80), ImDrawFlags_Closed, 10 * u);
-  // The fill: a strip of quads from the top edge (lighter) to the bottom edge, the two points as triangles.
-  const ImU32 light = Rgba(44, 84, 156), dark = Rgba(14, 32, 78), middle = Rgba(28, 58, 117);
-  const ImVec2 uv = dl->_Data->TexUvWhitePixel;
-  dl->PrimReserve(kSteps * 6 + 6, (kSteps + 1) * 2 + 2);
-  const unsigned base = dl->_VtxCurrentIdx;
-  for (int i = 0; i <= kSteps; ++i) {
-    const float t = -1.0f + 2.0f * i / kSteps;
-    dl->PrimWriteVtx({cx + t * half, top(t)}, uv, light);
-    dl->PrimWriteVtx({cx + t * half, bottom(t)}, uv, dark);
-  }
-  dl->PrimWriteVtx({cx + half + tip, mid(1.0f)}, uv, middle);
-  dl->PrimWriteVtx({cx - half - tip, mid(-1.0f)}, uv, middle);
-  for (int i = 0; i < kSteps; ++i) {
-    const unsigned a = base + unsigned(i) * 2;
-    for (const unsigned k : {a, a + 2, a + 3, a, a + 3, a + 1}) dl->PrimWriteIdx(ImDrawIdx(k));
-  }
-  const unsigned tips = base + (kSteps + 1) * 2, last = base + kSteps * 2;
-  for (const unsigned k : {last, tips, last + 1, base, base + 1, tips + 1}) dl->PrimWriteIdx(ImDrawIdx(k));
-  // The rim over the fill's edge, then a thin dark line inside it.
-  const std::vector<ImVec2> rim = outline(0), inner = outline(4.2f * u);
-  dl->AddPolyline(rim.data(), int(rim.size()), Rgba(156, 210, 250), ImDrawFlags_Closed, 4.5f * u);
-  dl->AddPolyline(inner.data(), int(inner.size()), Rgba(8, 20, 52, 210), ImDrawFlags_Closed, 1.6f * u);
-}
-
-// Gold lettering with a dark brown rim and a soft shadow, as the logo's subtitles.
-void GoldText(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, float u, const char* text) {
-  Text(dl, font, size, {pos.x + 1.5f * u, pos.y + 3 * u}, Rgba(0, 8, 28, 140), text);
-  for (int k = 0; k < 8; ++k) {
-    const float a = float(k) * 0.7853982f;
-    Text(dl, font, size, {pos.x + std::cos(a) * 1.6f * u, pos.y + std::sin(a) * 1.6f * u}, Rgba(64, 34, 0), text);
-  }
-  Text(dl, font, size, pos, kGold, text);
 }
 
 // The title as in the concept (#78; the owner 2026-11-13 and again 2026-11-16: the Skylanders logo from the
@@ -284,6 +164,12 @@ bool DrawTitleLogo(ImDrawList* dl, ImFont* bold, const std::filesystem::path& ss
   const float lh = kLogoHeight * u, lw = lh * 770.0f / 366.0f;
   const ImVec2 a{cx - lw * 0.5f, 12 * u};
   dl->AddImage(logo, a, {a.x + lw, a.y + lh});
+  // Our name in the place of its "SPYRO'S ADVENTURE", as the later games' own subtitles sit there (the owner, 2026-12-22: the
+  // band lay on it like glued on): our own letters pulled into the same arch, cut for exactly this picture.
+  if (const ImTextureID subtitle = LoadUiTexture(kUiSubtitle)) {
+    dl->AddImage(subtitle, a, {a.x + lw, a.y + lh});
+    return true;
+  }
   // The band follows the subtitle's arc (measured on a grid, 2026-11-13): its letters run from 14.5 % to
   // 86 % of the logo's width, 49-65 % of its height in the middle and 56-78 % at the ends, bigger there.
   // So the band's edges are parabolas over t = -1 .. 1 (left to right), a little beyond the letters.
@@ -313,6 +199,11 @@ bool DrawTitleLogo(ImDrawList* dl, ImFont* bold, const std::filesystem::path& ss
 // Without the logo (no Spyro's Adventure set up, --no_game_art): CORE OF LIGHT in gold on a straight band with
 // the same look, centred on `cx`. Our own lettering, nobody's logo. Returns the band's bottom.
 float DrawTitlePlate(ImDrawList* dl, ImFont* bold, float cx, float u) {
+  if (const ImTextureID plain = LoadUiTexture(kUiPlainTitle)) {
+    const float h = 132 * u, w = h * 1920.0f / 570.0f, y = 18 * u;
+    dl->AddImage(plain, {cx - w * 0.5f, y}, {cx + w * 0.5f, y + h});
+    return y + h;
+  }
   const char* title = "CORE OF LIGHT";
   const float size = 54 * u, tw = TextWidth(bold, size, title);
   const float top = 28 * u, h = 80 * u, half = tw * 0.5f + 40 * u;
@@ -322,34 +213,6 @@ float DrawTitlePlate(ImDrawList* dl, ImFont* bold, float cx, float u) {
   return top + h;
 }
 
-// The bar at the bottom: a long plate with cut corners, a light rim and a dark line inside it.
-void DrawBottomBar(ImDrawList* dl, ImVec2 a, ImVec2 b, float u) {
-  // morpheus284's bar (#78, CC BY 4.0, built into the exe): its cut ends (the outer 3 % of the
-  // picture, 1811x110) keep their shape at the bar's height, the middle stretches.
-  if (const ImTextureID bar = LoadUiTexture(kUiOptionBar)) {
-    constexpr float kCap = 0.03f;
-    const float cap = kCap * (1811.0f / 110.0f) * (b.y - a.y);
-    if (b.x - a.x > 2 * cap) {
-      dl->AddImage(bar, a, {a.x + cap, b.y}, {0, 0}, {kCap, 1});
-      dl->AddImage(bar, {a.x + cap, a.y}, {b.x - cap, b.y}, {kCap, 0}, {1 - kCap, 1});
-      dl->AddImage(bar, {b.x - cap, a.y}, b, {1 - kCap, 0}, {1, 1});
-      return;
-    }
-  }
-  const float c = (b.y - a.y) * 0.32f;
-  const ImVec2 pts[8] = {{a.x, a.y + c}, {a.x + c, a.y}, {b.x - c, a.y}, {b.x, a.y + c},
-                         {b.x, b.y - c}, {b.x - c, b.y}, {a.x + c, b.y}, {a.x, b.y - c}};
-  dl->AddConvexPolyFilled(pts, 8, Rgba(26, 50, 100, 242));
-  dl->AddPolyline(pts, 8, Rgba(118, 160, 222), ImDrawFlags_Closed, 5 * u);
-  ImVec2 inner[8];
-  const ImVec2 m{(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f};
-  for (int i = 0; i < 8; ++i) {
-    const float dx = pts[i].x < m.x ? 7 * u : -7 * u, dy = pts[i].y < m.y ? 7 * u : -7 * u;
-    inner[i] = {pts[i].x + dx, pts[i].y + dy};
-  }
-  dl->AddPolyline(inner, 8, Rgba(10, 24, 56, 200), ImDrawFlags_Closed, 2 * u);
-  dl->AddLine({a.x + c + 4 * u, a.y + 3 * u}, {b.x - c - 4 * u, a.y + 3 * u}, Rgba(190, 220, 250, 110), 1.5f * u);
-}
 
 }  // namespace
 
@@ -369,6 +232,8 @@ void LauncherUi::Init(const std::filesystem::path& launcher_dir, ImFont* regular
   // the figures, saves and profiles below are read from there; the old ones are offered for deleting.
   // Not with portable data (#47): a PC the stick visits keeps its own old folders.
   if (skylanders::PortableFolder().empty()) MoveOldData();
+  // Looked at before the launcher writes anything there itself.
+  const bool has_player_data = HasPlayerData(SkylandersDir());
   hub_ = LoadHubSettings();
   ApplyHubSettings();
   old_data_ = OldDataToDelete();
@@ -390,17 +255,28 @@ void LauncherUi::Init(const std::filesystem::path& launcher_dir, ImFont* regular
 #endif
   else AutoUpdateGames();  // updates the last check found and that weren't installed yet
   // The first-run setup: on a first start with no game there (a friend's PC, not a developer's).
+  // A new installation is asked for the main profile's name in it, or on that page alone with games there already.
+  const bool ask_name =
+      AsksForName(has_player_data, hub_.ask_name, !GivenName(LoadProfiles(german_).front()).empty());
   const bool no_game = std::none_of(found_.begin(), found_.end(), [](const Found& f) { return !f.exe.empty(); });
+  bool first_run = !hub_.setup_done && no_game;
 #ifdef __ANDROID__
   // Android: until this installation of the app has its install folder (InstallRootFile, gone with the app), the
   // setup asks for it, even when the data of an earlier installation says it was done (a reinstall finds it again
   // in the folder chosen then).
   std::error_code root_ec;
-  if (no_game && !std::filesystem::is_regular_file(InstallRootFile(), root_ec)) setup_.Open();
-  else
+  first_run = first_run || (no_game && !std::filesystem::is_regular_file(InstallRootFile(), root_ec));
 #endif
-  if (!hub_.setup_done && no_game) {
-    setup_.Open();
+  if (first_run) {
+    setup_.Open(ask_name, !Offline());
+  } else if (ask_name && !Offline()) {
+    setup_.OpenForName();
+  }
+  if (ask_name && !Offline()) {
+    // Closed before there is a name: asked again next time, though the settings file is there by then.
+    std::error_code ec;
+    std::filesystem::create_directories(HubSettingsFile().parent_path(), ec);
+    WriteGameSetting(HubSettingsFile(), "Hub", "ask_name", "bool", "true");
   }
 }
 
@@ -410,7 +286,8 @@ void LauncherUi::ApplyHubSettings() {
   g_handheld_active = HandheldActive(hub_.handheld);
   g_ui_zoom = g_handheld_active ? kHandheldZoom : 1.0f;
 #ifdef __ANDROID__
-  g_ui_zoom = 1.12f;  // a phone or handheld screen, held closer than a TV but small: text a little larger
+  // A phone or handheld screen, held closer than a TV but small: text a little larger unless the player chose a size.
+  g_ui_zoom = float(hub_.ui_size) / 100.0f;
 #endif
   // The games' folder chosen in the setup, unless the command line or coreoflight.ini set one.
   if (!hub_.games_dir.empty() && !GamesFolderChosen()) {
@@ -426,11 +303,15 @@ void LauncherUi::ApplyHubSettings() {
   achievements_screen_.Init(regular_, bold_, german_);
   ds3_screen_.Init(regular_, bold_, german_);
   saves_screen_.Init(regular_, bold_, german_);
+  coop_screen_.Init(regular_, bold_, german_);
+  modes_screen_.Init(regular_, bold_, german_);
+  first_screen_.Init(regular_, bold_, german_);
   setup_.Init(regular_, bold_, german_);
 }
 
 void LauncherUi::Refresh() {
   FindGames(found_, launcher_dir_);
+  coop_available_ = !CoopAddonPath().empty();
   setups_.clear();
   installed_versions_.clear();
   for (size_t i = 0; i < AllGames().size(); ++i) {
@@ -439,10 +320,22 @@ void LauncherUi::Refresh() {
                                       ? InstalledVersion(AllGames()[i], found_[i].exe)
                                       : std::string());
   }
+  // Names and buttons in the games' own fonts (game_font.h), read once a page wants one.
+  if (bold_ != regular_) {
+    std::vector<FontDisc> discs;
+    for (size_t i = 0; i < AllGames().size(); ++i) {
+      const bool there = i < found_.size() && !found_[i].exe.empty();
+      discs.push_back({AllGames()[i].key, there ? found_[i].rom : std::filesystem::path()});
+    }
+    SetGameFonts(std::move(discs), regular_, bold_, HubLog);
+  }
   update_put_off_.resize(AllGames().size(), false);
   ApplyReleases();
   LoadProfiles(german_);
   figures_ = CountFigures();
+  run_kind_ = ActiveRunKind(found_);  // not only once the profiles or the modes page were open
+  // The figure library's files read ahead on a worker, so its first open doesn't stand the UI still.
+  figures_screen_.Prewarm(FiguresDir());
   const std::vector<GameAchievements> before = achievements_;
   CountAchievements();
   // A platinum trophy since the last look (a game ended with its last achievement): shown once.
@@ -488,6 +381,7 @@ void LauncherUi::FindArt() {
     background_art_[i] = NxeArt(found_[i].rom, cache, "nxebg.jpg");
   }
   SetGameBackgrounds(background_art_);
+  SetGameTiles(tile_art_);
 }
 
 void LauncherUi::CountAchievements() {
@@ -495,7 +389,8 @@ void LauncherUi::CountAchievements() {
   last_saved_.clear();
   play_seconds_.clear();
   for (size_t i = 0; i < AllGames().size(); ++i) {
-    achievements_.push_back(LoadAchievements(AllGames()[i], ActiveProfile()));
+    achievements_.push_back(
+        LoadAchievements(AllGames()[i], ActiveProfile(), i < found_.size() ? found_[i].exe : std::filesystem::path()));
     play_seconds_.push_back(PlaySeconds(ActiveProfile(), AllGames()[i].key));
     last_saved_.push_back(i < found_.size() && !found_[i].exe.empty() ? LastSaved(ActiveProfile(), found_[i].exe)
                                                                         : 0);
@@ -516,10 +411,19 @@ void LauncherUi::UpdateImport() {
     if (game >= 0 && size_t(game) < export_tried_.size()) export_tried_[size_t(game)] = false;
   }
   if (phase == DiscImport::Phase::kDone || phase == DiscImport::Phase::kFailed) {
-    import_shown_until_ = ImGui::GetTime() + 10.0;
+    import_shown_until_ = ImGui::GetTime() + (phase == DiscImport::Phase::kFailed ? 30.0 : 10.0);  // why not: to read
   }
   import_seen_ = phase;
 }
+
+// How long a game's install may run before it counts as stuck. A Windows setup can wait for an answer nobody sees; the
+// Linux script (game_install.h) asks nothing and only a slow drive holds it up: SuperChargers' update on a Steam Deck's
+// SD card was stopped after five minutes (#253's report).
+#ifdef _WIN32
+constexpr double kInstallLimitSeconds = 300.0;
+#else
+constexpr double kInstallLimitSeconds = 1800.0;
+#endif
 
 // A game's setup running from its card: when it ends, the games are looked for again; the card
 // then asks for the disc ("Disc einlesen" on A). It copies about 100 MB, a few seconds.
@@ -531,7 +435,7 @@ void LauncherUi::UpdateInstall() {
     // A package unpacked by a thread of this process: it can't be stopped, and a second one must not start.
     return;
 #else
-    if (ImGui::GetTime() - install_since_ < 300.0) return;
+    if (ImGui::GetTime() - install_since_ < kInstallLimitSeconds) return;
 #endif
     TerminateAndCloseProcess(install_process_);
     code = 3;
@@ -563,17 +467,15 @@ void LauncherUi::UpdateInstall() {
                   name.c_str(), static_cast<long long>(code), why.empty() ? "" : ": ", why.c_str());
     error_ = text;
   }
-  error_until_ = ImGui::GetTime() + 8.0;
+  ShowNotice(code == 0 && game < found_.size() && !found_[game].exe.empty() ? NoticeKind::kGood : NoticeKind::kBad, 8.0);
 }
 
 namespace {
 
-// The game's own message when it stopped with one (exit code 2: its Fatal(), a message box and an
-// "[error]" line in its log): the last error line of its newest log, continued lines joined.
-std::string GameErrorMessage(const Found& found) {
+// A game's newest log file and when it was written last; empty without one.
+std::filesystem::path NewestGameLog(const Found& found, std::filesystem::file_time_type& newest_time) {
   namespace fs = std::filesystem;
   fs::path newest;
-  fs::file_time_type newest_time{};
   std::error_code ec;
   for (const fs::path& dir : {found.workdir / "logs", found.exe.parent_path() / "logs"}) {
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
@@ -585,6 +487,31 @@ std::string GameErrorMessage(const Found& found) {
       }
     }
   }
+  return newest;
+}
+
+// Whether the game that just ended lost the graphics device: the end of its log, if that is from the last two minutes
+// (a game that ends before it has a log leaves an older run's as the newest).
+bool GameLostGraphics(const Found& found) {
+  std::filesystem::file_time_type time{};
+  const std::filesystem::path log = NewestGameLog(found, time);
+  if (log.empty() || std::filesystem::file_time_type::clock::now() - time > std::chrono::minutes(2)) return false;
+  std::ifstream in(log, std::ios::binary);
+  in.seekg(0, std::ios::end);
+  const std::streamoff size = in.tellg(), part = std::min<std::streamoff>(size, 64 * 1024);
+  if (size <= 0) return false;
+  std::string end(size_t(part), '\0');
+  in.seekg(size - part);
+  in.read(end.data(), part);
+  end.resize(size_t(std::max<std::streamsize>(in.gcount(), 0)));
+  return coreoflight::LogSaysGraphicsLost(end);
+}
+
+// The game's own message when it stopped with one (exit code 2: its Fatal(), a message box and an
+// "[error]" line in its log): the last error line of its newest log, continued lines joined.
+std::string GameErrorMessage(const Found& found) {
+  std::filesystem::file_time_type time{};
+  const std::filesystem::path newest = NewestGameLog(found, time);
   if (newest.empty()) return {};
   std::ifstream in(newest, std::ios::binary);
   std::string message;
@@ -609,13 +536,28 @@ std::string GameErrorMessage(const Found& found) {
 
 }  // namespace
 
-void LauncherUi::GameExitCode(unsigned long code) {
+void LauncherUi::GameExitCode(unsigned long code, bool still_running) {
   starting_ = false;
   // A 3DS game (the 3DS screen): its own runtime, no crash report for an Xbox 360 game.
   if (ds3_process_) {
     ds3_process_ = false;
+    AddPlaySeconds(running_profile_, ds3_key_, (MonotonicMs() - running_since_) / 1000);
+    ds3_screen_.GameEnded();
     char line[64];
     std::snprintf(line, sizeof(line), "3DS: the game ended, exit code 0x%08lX", code);
+    HubLog(line);
+    return;
+  }
+  // The co-op guest's window (no game of ours ran here): its end is no crash report either.
+  if (coop_process_) {
+    coop_process_ = false;
+    coop_screen_.GuestEnded();  // after a drop: "Join again" (#65)
+    char line[80];
+    if (still_running) {
+      std::snprintf(line, sizeof(line), "coop: the guest window closed, the add-on still runs");
+    } else {
+      std::snprintf(line, sizeof(line), "coop: the guest window ended, exit code %lu", code);
+    }
     HubLog(line);
     return;
   }
@@ -633,6 +575,7 @@ void LauncherUi::GameExitCode(unsigned long code) {
       crash_missing_dlls_ += (crash_missing_dlls_.empty() ? "" : ", ") + dll;
     }
   }
+  crash_graphics_lost_ = code != 2 && game < found_.size() && GameLostGraphics(found_[game]);
   if (code == 2 && game < found_.size()) {
     const std::string message = GameErrorMessage(found_[game]);
     HubWarn("game: " + name + " stopped with a message: " + (message.empty() ? "(none in its log)" : message));
@@ -641,7 +584,8 @@ void LauncherUi::GameExitCode(unsigned long code) {
     std::snprintf(line, sizeof(line), " ended with an error (exit code 0x%08lX%s)", code,
                   coreoflight::ExitCodeKind(code, coreoflight::kLinuxBuild));
     HubError("game: " + name + line +
-             (crash_missing_dlls_.empty() ? "" : "; missing in its folder: " + crash_missing_dlls_));
+             (crash_missing_dlls_.empty() ? "" : "; missing in its folder: " + crash_missing_dlls_) +
+             (crash_graphics_lost_ ? "; its log says the graphics device was lost" : ""));
   }
   // A newer game may be out that fixes it, or that takes the disc (a refused pressing, 2026-10-31).
   RequestUpdateCheck(name + " ended with an error");
@@ -670,9 +614,21 @@ bool LauncherUi::DrawCrashReport(float width, float height) {
   // (#146), in place of the report line; the box grows to fit them.
   std::string dll_line, av_line;
   if (crash_code_ == 0xC0000135 && !crash_missing_dlls_.empty()) {
-    dll_line = (german_ ? "Fehlt im Spielordner: " : "Missing in the game's folder: ") + crash_missing_dlls_;
+    dll_line = (german_ ? "Fehlt im Spielordner: " : "Missing from the game's folder: ") + crash_missing_dlls_;
     av_line = german_ ? "Windows-Sicherheit hat sie vielleicht entfernt: Schutzverlauf > Wiederherstellen."
-                      : "Windows Security may have taken it: Protection history > Restore.";
+                      : "Windows Security may have removed it: Protection history > Restore.";
+  } else if (coreoflight::ExitCodeIsIntegrityBlock(crash_code_, coreoflight::kLinuxBuild)) {
+    // Windows refused to start the game (0xC0E90002, #181): no game log, so the report alone says little. Where the
+    // usual cause is switched, in Windows' own words (German Windows: "Intelligente App-Steuerung").
+    dll_line = german_ ? "Windows hat das Spiel vor dem Start blockiert, meist die intelligente App-Steuerung."
+                       : "Windows blocked the game before it started, usually Smart App Control.";
+    av_line = german_ ? "Windows-Sicherheit > App- und Browsersteuerung > Intelligente App-Steuerung"
+                      : "Windows Security > App & browser control > Smart App Control";
+  } else if (crash_graphics_lost_) {
+    dll_line = german_ ? "Der Grafiktreiber wurde aktualisiert oder neu gestartet, w\xC3\xA4hrend das Spiel lief."
+                       : "The graphics driver was updated or restarted while the game ran.";
+    av_line = german_ ? "Starte das Spiel einfach neu. Passiert es \xC3\xB6" "fter, melde das Problem."
+                      : "Just start the game again. If it happens often, report it.";
   } else if (coreoflight::ExitCodeIsBusError(crash_code_, coreoflight::kLinuxBuild)) {
     // Linux, a bus error: older game versions left their memory in /dev/shm after every run, and a full
     // /dev/shm stops the next start at once (#135). The report line stays below it.
@@ -685,8 +641,7 @@ bool LauncherUi::DrawCrashReport(float width, float height) {
                                                        TextWidth(regular_, 19 * u, av_line.c_str()) + 60 * u})),
               bh = 270 * u;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
+  DrawQuestionPanel(dl, width, height, a, b, u);
   const std::string name = index < AllGames().size()
                                ? std::string(german_ ? AllGames()[index].name_de : AllGames()[index].name_en)
                                : std::string(german_ ? "Das Spiel" : "The game");
@@ -713,12 +668,12 @@ bool LauncherUi::DrawCrashReport(float width, float height) {
   auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
     const ImVec2 p{x, a.y + 180 * u}, q{x + 270 * u, a.y + 232 * u};
     const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
-    dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
-    const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 24 * u, label) + HintGlyphWidth(bold_, 24 * u, pad) + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (270 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
     return over && Pressed();
   };
-  const bool yes = button(a.x + 50 * u, "A", Rgba(70, 170, 70), german_ ? "Problem melden" : "Report it");
+  const bool yes = button(a.x + 50 * u, "A", Rgba(70, 170, 70), german_ ? "Problem melden" : "Report a problem");
   const bool no = button(b.x - 320 * u, "B", Rgba(200, 60, 60), german_ ? "Schlie\xC3\x9F" "en" : "Close");
   ImGui::End();
   if (yes || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
@@ -731,7 +686,7 @@ bool LauncherUi::DrawCrashReport(float width, float height) {
       error_ = (german_ ? COL_ON_DESKTOP_DE ": " : COL_ON_DESKTOP_EN ": ") + PathUtf8(report.filename());
       OpenInFileManager(report, true);
     }
-    error_until_ = ImGui::GetTime() + 8.0;
+    ShowNotice(report.empty() ? NoticeKind::kBad : NoticeKind::kGood, 8.0);
   } else if (no || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     crash_code_ = 0;
   }
@@ -745,6 +700,8 @@ void LauncherUi::ToggleFullscreen() {
 }
 
 void LauncherUi::GameEnded() {
+  coop_screen_.HostGameEnded();
+  DropChangedTextures();
   if (running_key_.empty()) return;
   AddPlaySeconds(running_profile_, running_key_, (MonotonicMs() - running_since_) / 1000);
   // And the saves as the session left them.
@@ -763,6 +720,7 @@ void LauncherUi::GameEnded() {
 }
 
 void LauncherUi::GameRunning() {
+  coop_screen_.PollWhileHidden();  // a co-op drop: "Invite friend again" over the game (#65)
   if (running_key_.empty() || !hub_.auto_backup || running_game_ >= found_.size()) return;
   const uint64_t now = MonotonicMs();
   if (now - last_auto_backup_ < 60ull * 60 * 1000) return;
@@ -771,12 +729,13 @@ void LauncherUi::GameRunning() {
 }
 
 void LauncherUi::AddDisc(const std::filesystem::path& disc) {
+  if (PackedUpdateTitle(disc)) return TakeUpdatePackage(disc, 0);
   // During the first-run setup a dropped disc is filled in there (its game's row) instead.
   if (setup_.is_open()) {
     setup_.AddDisc(disc);
     return;
   }
-  if (!import_.running()) import_.Start(disc, found_, german_);
+  if (!import_.running() && !UnpackingUpdate()) import_.Start(disc, found_, german_);
 }
 
 void* LauncherUi::TakeStartedProcess() {
@@ -785,15 +744,63 @@ void* LauncherUi::TakeStartedProcess() {
   return p;
 }
 
+bool LauncherUi::FilesFree(size_t index) {
+  auto say = [&](const char* de, const char* en) {
+    error_ = german_ ? de : en;
+    ShowNotice(NoticeKind::kInfo, 6.0);
+  };
+  // Its update running or queued ("Alle aktualisieren"): not while its files are being replaced.
+  if (BeingUpdated(index)) {
+    say("Dieses Spiel wird gerade aktualisiert", "This game is being updated");
+    return false;
+  }
+  if ((index == ImaginatorsIndex() || index == SuperChargersIndex()) && language_import_.running()) {
+    say("Eine Sprache wird gerade eingespielt", "A language is being imported");
+    return false;
+  }
+  if ((index == ImaginatorsIndex() || index == SuperChargersIndex()) && wiiu_figures_.running()) {
+    say("Die Wii-U-Figuren werden gerade eingebaut", "The Wii U figures are being added");
+    return false;
+  }
+  if ((index == ImaginatorsIndex() || index == SuperChargersIndex()) && title_update_.running()) {
+    say("Das Update wird gerade entpackt", "The update is being unpacked");
+    return false;
+  }
+  return true;
+}
+
+bool LauncherUi::DiscReady(size_t index) {
+  auto say = [&](const char* de, const char* en) {
+    error_ = german_ ? de : en;
+    ShowNotice(NoticeKind::kInfo, 6.0);
+  };
+  switch (found_[index].disc.load()) {
+    case DiscState::kMatches:
+      return true;
+    case DiscState::kMissing:
+      if (!import_.running()) OpenDiscBrowser();
+      return false;
+    case DiscState::kOther:
+      say(("Diese Disc-Version unterst\xC3\xBCtzt das Spiel nicht (" + ButtonText("X", true, "D") + ": eine andere Disc einlesen)").c_str(),
+          ("The game doesn't support this disc version (" + ButtonText("X", false, "D") + ": set up another disc)").c_str());
+      return false;
+    default:
+      say("Die Disc wird noch gepr\xC3\xBC" "ft", "The disc is still being checked");
+      return false;
+  }
+}
+
 void LauncherUi::Start(size_t index) {
   if (index >= found_.size()) return;
   // A 3DS game from the 3DS screen is starting (its window not up yet) or running: one at a time.
-  if (ds3_process_) return;
+  // Nor while the co-op guest's add-on is handed over (main.cpp waits on its handle; a game started meanwhile
+  // replaced that handle and had its crash report swallowed, review 2026-12-08).
+  if (ds3_process_ || coop_process_) return;
   // A does what the card needs: a game without its disc opens the disc browser, one that isn't
   // installed or has another disc version says so (nothing could run).
   auto say = [&](const char* de, const char* en) {
     error_ = german_ ? de : en;
-    error_until_ = ImGui::GetTime() + 6.0;
+    ShowNotice(NoticeKind::kInfo, 6.0);
   };
   if (found_[index].exe.empty()) {
     // Not installed: its setup, silently, when the launcher has one (games.h StartGameInstall);
@@ -812,24 +819,46 @@ void LauncherUi::Start(size_t index) {
     return;
 #endif
     if (index < setups_.size() && !setups_[index].empty()) {
-      if (!BeginInstall(index, false)) say("Der Installer lie\xC3\x9F sich nicht starten", "Could not start the installer");
+      if (!BeginInstall(index, false)) {
+        say("Der Installer lie\xC3\x9F sich nicht starten", "Could not start the installer");
+        error_kind_ = NoticeKind::kBad;
+      }
       return;
     }
-    say("Dieses Spiel ist nicht installiert (sein Installer aus seinem Projekt)",
-        "This game isn't installed (its installer from its project)");
+    say("Dieses Spiel ist noch nicht installiert. Seinen Installer gibt es auf seiner GitHub-Seite.",
+        "This game isn't installed yet. Its installer is on its GitHub page.");
     return;
   }
-  // Its update running or queued ("Alle aktualisieren"): not while its files are being replaced.
-  if (BeingUpdated(index)) {
-    say("Dieses Spiel wird gerade aktualisiert", "This game is being updated");
+  if (!FilesFree(index)) return;
+  // What the launcher keeps of a game it runs, started here or taken over below.
+  auto track = [&](void* process) {
+    started_ = process;
+    ds3_process_ = false;
+    starting_ = true;
+    starting_game_ = index;
+    starting_since_ = ImGui::GetTime();
+    running_key_ = AllGames()[index].key;
+    running_profile_ = ActiveProfile();
+    running_since_ = MonotonicMs();
+    running_game_ = index;
+    last_auto_backup_ = running_since_;
+  };
+  // A copy of this game runs already on this profile's saves (started from a shortcut, say: Core of Light #241). A
+  // second one would only bring it to the front and end (the games keep one copy per data folder), and the launcher
+  // would stay over it. So that one is the started game: in front, the launcher hidden until it ends; no update
+  // question and no backup of saves it is writing.
+  if (!coop_game_args_.empty() && GameRuns(found_[index])) {  // it was started without what the friend's copy needs
+    say("SuperChargers l\xC3\xA4uft schon: Beende es, dann noch mal verbinden",
+        "SuperChargers is already running: close it, then connect again");
     return;
   }
-  if ((index == ImaginatorsIndex() || index == SuperChargersIndex()) && language_import_.running()) {
-    say("Eine Sprache wird gerade eingespielt", "A language is being put in");
+  if (bool running = false; void* process = TakeRunningGame(found_[index], running)) {
+    music_.Stop();
+    HubLog("game: runs already, process " + std::to_string(ProcessHandleId(process)) + ", taken as the started game");
+    track(process);
     return;
-  }
-  if ((index == ImaginatorsIndex() || index == SuperChargersIndex()) && wiiu_figures_.running()) {
-    say("Die Wii-U-Figuren werden gerade eingebaut", "The Wii U figures are being put in");
+  } else if (running) {
+    say("Das Spiel l\xC3\xA4uft schon", "The game is already running");
     return;
   }
   // A newer setup than the installed game: ask first (once a launch; "Erst spielen" plays).
@@ -837,20 +866,9 @@ void LauncherUi::Start(size_t index) {
     ask_update_ = int(index);
     return;
   }
-  switch (found_[index].disc.load()) {
-    case DiscState::kMatches:
-      break;
-    case DiscState::kMissing:
-      if (!import_.running()) OpenDiscBrowser();
-      return;
-    case DiscState::kOther:
-      say("Diese Disc-Version unterst\xC3\xBCtzt das Spiel nicht (X: eine andere Disc einlesen)",
-          "The game doesn't support this disc version (X: set up another disc)");
-      return;
-    default:
-      say("Die Disc wird noch gepr\xC3\xBC" "ft", "The disc is still being checked");
-      return;
-  }
+  if (!DiscReady(index)) return;
+  // A Nuzlocke run nobody is in yet: its first Skylander comes before the game (not while a friend waits).
+  if (!coop_starting_ && once_args_.empty() && first_screen_.Open(found_, index, hub_.animations)) return;
   // Frame generation switched on without the player's Lossless.dll: the game would run without it, unsaid.
   if (const auto fg = found_[index].settings.find("frame_generation");
       fg != found_[index].settings.end() && std::atoi(fg->second.c_str()) >= 2 && !LosslessDllPath().empty()) {
@@ -866,6 +884,9 @@ void LauncherUi::Start(size_t index) {
     }
   }
   music_.Stop();
+  // The title update's package list in step with the Wii U figures (ImaginatorsRecomp #19): an update set up after
+  // them, or the figures put in by an older launcher. Two short reads; a write only when they differ.
+  if (index == ImaginatorsIndex() || index == SuperChargersIndex()) SyncWiiuUpdateList(found_[index].rom);
   void* process = nullptr;
   std::string error;
   // The saves as they are before the game touches them (unchanged ones aren't copied again).
@@ -873,20 +894,13 @@ void LauncherUi::Start(size_t index) {
     DailyBackup();  // the first game of the day (the launcher may have run since yesterday)
     AutoBackup(ActiveProfile(), AllGames()[index], found_[index].exe);
   }
-  if (StartGame(found_[index], error, &process)) {
-    started_ = process;
-    ds3_process_ = false;
-    starting_ = true;
-    starting_game_ = index;
-    starting_since_ = ImGui::GetTime();
-    running_key_ = AllGames()[index].key;
-    running_profile_ = ActiveProfile();
-    running_since_ = MonotonicMs();
-    running_game_ = index;
-    last_auto_backup_ = running_since_;
+  std::vector<std::string> more = coop_game_args_;
+  more.insert(more.end(), once_args_.begin(), once_args_.end());
+  if (StartGame(found_[index], error, &process, more)) {
+    track(process);
   } else {
     error_ = (german_ ? "Konnte nicht starten: " : "Could not start: ") + error;
-    error_until_ = ImGui::GetTime() + 6.0;
+    ShowNotice(NoticeKind::kBad, 6.0);
   }
 }
 
@@ -898,6 +912,7 @@ void LauncherUi::OpenSettings(size_t index) {
   settings_game_ = index;
   const Game& game = AllGames()[index];
   settings_.Open(german_ ? game.name_de : game.name_en, &loaders_[index], GameBackground(index));
+  language_label_pending_ = true;  // Imaginators' and SuperChargers' own tab (OneGameRows), once the page is there
 }
 
 bool g_backdrop_from_game = false;
@@ -907,20 +922,7 @@ void SetStartBackdropFromGame(bool on) { g_backdrop_from_game = on; }
 void LauncherUi::DrawStartBackdrop(ImDrawList* dl, float width, float height) {
   // morpheus284's background (#78, CC BY 4.0, built into the exe; made from scratch, no game picture as
   // its reference), filling the window, with the same light shade as below.
-  auto shade = [&] {
-    dl->AddRectFilledMultiColor({0, 0}, {width, height * 0.28f}, Rgba(6, 16, 44, 80), Rgba(6, 16, 44, 80),
-                                Rgba(6, 16, 44, 0), Rgba(6, 16, 44, 0));
-    dl->AddRectFilledMultiColor({0, height * 0.72f}, {width, height}, Rgba(4, 10, 30, 0), Rgba(4, 10, 30, 0),
-                                Rgba(4, 10, 30, 150), Rgba(4, 10, 30, 150));
-  };
-  if (!g_backdrop_from_game) {
-    if (const ImTextureID art = LoadUiTexture(kUiBackground)) {
-      const float scale = std::max(width / 1920.0f, height / 1080.0f), bw = 1920 * scale, bh = 1080 * scale;
-      dl->AddImage(art, {(width - bw) * 0.5f, (height - bh) * 0.5f}, {(width + bw) * 0.5f, (height + bh) * 0.5f});
-      shade();
-      return;
-    }
-  }
+  if (!g_backdrop_from_game && DrawSky(dl, width, height)) return;
   // --start_backdrop=game, or without it: the chosen game's picture, else any game's (the first with
   // one), else the deep blue alone.
   auto picture_of = [&](size_t game) -> std::filesystem::path {
@@ -965,11 +967,12 @@ void LauncherUi::DrawStartBackdrop(ImDrawList* dl, float width, float height) {
   if (fade < 1.0f) draw(picture_of(backdrop_from_), 1.0f);
   draw(picture_of(backdrop_game_), fade);
   // A light shade only: at the top for the title, at the bottom for the bar.
-  shade();
+  DrawSkyShade(dl, width, height);
 }
 
 void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool selected) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
+  const GameFontScope font{int(index)};  // its card in its own font
   const Game& game = AllGames()[index];
   const Found& f = found_[index];
   const bool installed = !f.exe.empty();
@@ -989,19 +992,10 @@ void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool
   // Without it (or on a card too short for it) the frame drawn from shapes, as before.
   // The chosen card has the plain frame too: only its medallion lights up, pulsing (the owner, 2026-11-13:
   // no glow round the whole card), from card_light's petals below.
-  const ImTextureID frame = LoadUiTexture(kUiCardBase);
-  constexpr float kFrameAspect = 959.0f / 491.0f;  // card_base.png's height / width
-  constexpr float kTopV = 0.42f, kBottomV = 0.80f;  // where its stretchable middle begins and ends
-  const float frame_h = w * kFrameAspect;
-  const float top_h = frame_h * kTopV, bottom_h = frame_h * (1.0f - kBottomV);
-  const bool framed = frame && h > top_h + bottom_h;
-  // Its picture window, from the frame's alpha (2026-11-12): x 6.1-93.9 %, y 3.3-40.3 % of the picture where it
-  // is clear. The rim's soft inner shadow (alpha 233 down to 5) lies outside that on the left, right and top, so
-  // the picture reaches under it, to where the rim is solid (x 4.9-95.1 %, y 2.6 %): else the window's edge
-  // showed the start screen's sky through the shadow as a light line (the owner, 2026-11-20). The year stays on
-  // the clear window (`clear_a`).
-  const ImVec2 clear_a{x + 0.061f * w, y + 0.033f * frame_h};
-  const ImVec2 win_a{x + 0.049f * w, y + 0.026f * frame_h}, win_b{x + 0.951f * w, y + 0.403f * frame_h};
+  // The co-op screens draw the same card (launcher_style.h StoneCard).
+  StoneCard stone;
+  const bool framed = StoneCardAt({x, y}, {x + w, y + h}, &stone);
+  const ImVec2 win_b = stone.win_b;
   // The frame (#78): a thick steel-blue rim, a gold line inside it on the chosen card.
   if (!framed) DrawCardFrame(dl, {x, y}, {x + w, y + h}, r, s, selected);
   // Two sparks running round the chosen card's border (the owner's wish for more life, 2026-10-24).
@@ -1023,56 +1017,14 @@ void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool
   if (framed) {
     // The window: the tile fills its width, on the game's colour where it is shorter; the frame
     // drawn over it hides the edges.
-    dl->AddRectFilled(win_a, win_b, tile ? Rgba(30, 50, 92) : installed ? kAccents[index % 6] : Rgba(70, 75, 100));
-    if (tile) {
-      // The tile covers the whole window, its overhang cut off evenly (the owner, 2026-11-16: a strip of
-      // the game's colour showed above the picture when it was centred).
-      const float ww = win_b.x - win_a.x, wh = win_b.y - win_a.y;
-      const float tile_aspect = 420.0f / 320.0f, win_aspect = ww / std::max(1.0f, wh);
-      ImVec2 uv0{0, 0}, uv1{1, 1};
-      if (win_aspect > tile_aspect) {
-        uv0.y = (1 - tile_aspect / win_aspect) * 0.5f;  // a wider window: top and bottom cut
-        uv1.y = 1 - uv0.y;
-      } else {
-        uv0.x = (1 - win_aspect / tile_aspect) * 0.5f;  // a taller window: the sides cut
-        uv1.x = 1 - uv0.x;
-      }
-      // A game that isn't installed (removed again, its pictures kept) is greyed out.
-      dl->AddImage(tile, win_a, win_b, uv0, uv1, installed ? Rgba(255, 255, 255) : Rgba(105, 108, 125));
-    } else {
-      // No picture yet (the game isn't set up): its colour fading into the card instead of a big year (the
-      // owner, 2026-11-16: the big years looked ugly).
-      const ImU32 top_col = installed ? kAccents[index % 6] : Rgba(70, 75, 100);
-      dl->AddRectFilledMultiColor(win_a, win_b, top_col, top_col, Rgba(22, 30, 62), Rgba(22, 30, 62));
-    }
-    // The year small in the window's corner, on every card alike.
-    const float ys = 15 * s, yw = TextWidth(bold_, ys, year);
-    dl->AddRectFilled({clear_a.x + 6 * s, clear_a.y + 6 * s}, {clear_a.x + 18 * s + yw, clear_a.y + 10 * s + ys},
-                      Rgba(10, 14, 40, 170), 8 * s);
-    Text(dl, bold_, ys, {clear_a.x + 12 * s, clear_a.y + 8 * s}, kWhite, year);
-    const float mid_h = h - top_h - bottom_h;
-    dl->AddImage(frame, {x, y}, {x + w, y + top_h}, {0, 0}, {1, kTopV});
-    dl->AddImage(frame, {x, y + top_h}, {x + w, y + top_h + mid_h}, {0, kTopV}, {1, kBottomV});
-    dl->AddImage(frame, {x, y + h - bottom_h}, {x + w, y + h}, {0, kBottomV}, {1, 1});
+    DrawCardPicture(dl, stone, tile, installed ? GameColour(index) : Rgba(70, 75, 100));
+    DrawCardYear(dl, bold_, stone, s, game.year);
+    DrawStoneFrame(dl, stone);
     if (selected) {
-      // Only the medallion lights up on the chosen card, pulsing (the owner, 2026-11-13): a soft golden
-      // light round it and card_light's glowing petals (its inner circle: 42.5-57.5 % across, 89.8-98.5 %
-      // down the picture, where both frames match but for the glow) over the plain ones.
-      auto frame_y = [&](float fy) { return y + h - bottom_h + (fy - kBottomV) / (1.0f - kBottomV) * bottom_h; };
+      // Only the medallion lights up on the chosen card, pulsing (the owner, 2026-11-13): a soft golden light round
+      // it and card_light's glowing petals over the plain ones.
       const float pulse = hub_.animations ? 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 3.5f) : 1.0f;
-      const ImVec2 c{x + w * 0.5f, frame_y(0.942f)};
-      for (int k = 5; k > 0; --k) {
-        dl->AddCircleFilled(c, w * (0.06f + 0.022f * k), Rgba(255, 205, 90, int(8 + 9 * pulse)), 40);
-      }
-      if (const ImTextureID lit = LoadUiTexture(kUiCardLight)) {
-        // Cut round, not as the rectangle around the medallion: outside its circle card_light differs from
-        // card_base (light specks at the corners, a darker box below the rim), which showed as a rectangle
-        // round the light (the owner, 2026-11-20).
-        const ImVec2 la{x + w * 0.425f, frame_y(0.898f)}, lb{x + w * 0.575f, frame_y(0.985f)};
-        dl->AddImageRounded(lit, la, lb, {0.425f, 0.898f}, {0.575f, 0.985f},
-                            IM_COL32(255, 255, 255, int(255 * (0.55f + 0.45f * pulse))),
-                            0.5f * std::min(lb.x - la.x, lb.y - la.y), ImDrawFlags_RoundCornersAll);
-      }
+      DrawStoneLight(dl, stone, Rgba(255, 205, 90), kWhite, pulse);
     }
     content_y = win_b.y + 14 * s;
   } else if (tile) {
@@ -1086,7 +1038,7 @@ void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool
     Text(dl, bold_, ys, {x + 20 * s, y + 16 * s}, kWhite, year);
     content_y = y + 8.5f * s + th + 14 * s;
   } else {
-    const ImU32 accent = kAccents[index % 6];
+    const ImU32 accent = GameColour(index);
     dl->AddRectFilled({x + 8.5f * s, y + 8.5f * s}, {x + w - 8.5f * s, y + 72 * s}, installed ? accent : Rgba(70, 75, 100),
                       r - 8.5f * s, ImDrawFlags_RoundCornersTop);
     const float year_size = 40 * s;
@@ -1105,16 +1057,18 @@ void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool
   // In a round frame, as the concept's character icons (#78). Smaller where the card is short (two
   // rows of cards in a narrow window), none where it wouldn't fit above the chosen card's button.
   // (On the framed card without a tile, the name goes under the window first.)
+  // A set-up game's card: fixed shares of the room between its picture and the medallion instead (DrawCardFacts).
+  const bool facts = framed && tile && installed && f.disc.load() != DiscState::kMissing;
+  std::string achievements_line;
+  std::vector<std::string> lines;
   const float hero_y = tile ? content_y + 4 * s : framed ? content_y + 44 * s : y + 144 * s;
   const float hero_room = std::min(74 * s, y + h - 126 * s - hero_y - 4 * s);
   const float hero_side = hero_room >= 36 * s ? hero_room : 0.0f;
-  if (!hero_pictures_[index].empty() && hero_side > 0) {
+  if (!facts && !hero_pictures_[index].empty() && hero_side > 0) {
     if (const ImTextureID texture = LoadTexture(hero_pictures_[index])) {
-      const ImVec2 a{x + (w - hero_side) * 0.5f, hero_y};
-      const ImVec2 c{a.x + hero_side * 0.5f, a.y + hero_side * 0.5f};
+      const ImVec2 c{x + w * 0.5f, hero_y + hero_side * 0.5f};
       dl->AddCircleFilled(c, hero_side * 0.5f + 7 * s, Rgba(16, 30, 64), 48);  // the dark disc it sits on
-      dl->AddImageRounded(texture, a, {a.x + hero_side, a.y + hero_side}, {0, 0}, {1, 1},
-                          installed ? kWhite : Rgba(255, 255, 255, 90), hero_side * 0.5f);
+      DrawRoundPicture(dl, texture, c, hero_side * 0.5f, installed ? kWhite : Rgba(255, 255, 255, 90));
     }
   }
   if (!tile) {
@@ -1128,10 +1082,8 @@ void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool
   // The active profile's play time and achievements (the owner's choice, 2026-10-22: these, not the
   // game's settings, which are on Y).
   if (installed) {
-    std::vector<std::string> lines;
     // The active profile's achievements, once the game left its list; with the platinum trophy
     // behind them when every one is unlocked.
-    std::string achievements_line;
     if (index < achievements_.size() && achievements_[index].known) {
       char text[64];
       std::snprintf(text, sizeof(text), german_ ? "Erfolge %d / %zu" : "Achievements %d / %zu",
@@ -1165,8 +1117,8 @@ void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool
     float ly = (tile || framed) ? hero_y + (hero_shown ? hero_side + 14 * s : 0) : y + (hero_shown ? 230 : 170) * s;
     const float lines_end = y + h - 96 * s;  // above the state, as on the concept's cards
     const size_t fit = size_t(std::max(0.0f, (lines_end - ly) / (21 * s)));
-    if (lines.size() > fit) lines.resize(fit);
-    for (const std::string& line : lines) {
+    if (!facts && lines.size() > fit) lines.resize(fit);
+    for (const std::string& line : facts ? std::vector<std::string>() : lines) {
       // Centred under the picture (#78), or from the left where a line has to wrap.
       const float lw = TextWidth(regular_, 16.5f * s, line.c_str());
       const float lx = lw <= w - 44 * s ? x + (w - lw) * 0.5f : x + 22 * s;
@@ -1208,23 +1160,60 @@ void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool
         state_col = Rgba(240, 170, 60);
         break;
       case DiscState::kMissing:
-#ifdef _WIN32
-        state = german_ ? "Disc fehlt (rom\\default.xex)" : "Disc missing (rom\\default.xex)";
-#else
-        state = german_ ? "Disc fehlt (rom/default.xex)" : "Disc missing (rom/default.xex)";
-#endif
-        state_col = Rgba(240, 90, 90);
+        state = german_ ? "Disc fehlt noch" : "Needs its disc";
+        state_col = Rgba(255, 158, 146);  // light enough to read this small on the blue
         break;
       default:
         state = german_ ? "Disc wird gepr\xC3\xBC" "ft ..." : "Checking the disc ...";
         break;
     }
   }
+  if (facts) {
+    std::string saved;
+    if (index < last_saved_.size() && last_saved_[index]) {
+      saved = (german_ ? "Gespeichert " : "Saved ") + FileTimeDate(last_saved_[index], german_);
+    }
+    // The room between the picture and the medallion (its rim about 13 % of the card's width round its centre). The
+    // text is 9 % of the card's width, never smaller than 14 units: readable on a small screen and from the sofa.
+    const float u = UiScale(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y);
+    const float top = win_b.y + 0.035f * w, bottom = stone.light.y - 0.135f * w, room = bottom - top;
+    const float size = std::max(0.09f * w, 14 * u), line_h = size * 1.15f, text_w = w * 0.87f;
+    auto centred = [&](float at, ImU32 colour, const std::string& text) {
+      float fitted = size;
+      if (const float tw = TextWidth(regular_, fitted, text.c_str()); tw > text_w) fitted *= text_w / tw;
+      const float tw = TextWidth(regular_, fitted, text.c_str());
+      Text(dl, regular_, fitted, {x + (w - tw) * 0.5f, at + (size - fitted) * 0.5f}, colour, text.c_str());
+      return x + (w + tw) * 0.5f;
+    };
+    // The state and the date always; of the other lines as many as leave the hero 38 % of the room.
+    const float fixed_h = line_h * (saved.empty() ? 1.0f : 2.0f);
+    const ImTextureID hero = hero_pictures_[index].empty() ? ImTextureID{} : LoadTexture(hero_pictures_[index]);
+    const float hero_least = hero ? 0.38f * room : 0.0f;
+    const size_t fit = size_t(std::max(0.0f, (room - fixed_h - hero_least) / line_h));
+    if (lines.size() > fit) lines.resize(fit);
+    const float hero_h = std::min(room - fixed_h - line_h * float(lines.size()), 0.52f * w);
+    if (hero && hero_h > 0.12f * w) {
+      const float radius = hero_h * 0.47f;
+      const ImVec2 at{x + w * 0.5f, top + radius * 1.05f};
+      dl->AddCircleFilled(at, radius * 1.1f, Rgba(16, 30, 64), 48);
+      DrawRoundPicture(dl, hero, at, radius, kWhite);
+    }
+    float ly = bottom - fixed_h - line_h * float(lines.size());
+    for (const std::string& line : lines) {
+      const float end = centred(ly, Rgba(226, 234, 248), line);
+      if (!achievements_line.empty() && line == achievements_line) {
+        DrawPlatinumTrophy(dl, std::min(end + 0.6f * size, x + w - 0.8f * size), ly + 0.6f * size, 1.2f * size, true);
+      }
+      ly += line_h;
+    }
+    centred(ly, state_col, state);
+    if (!saved.empty()) centred(ly + line_h, Rgba(226, 234, 248), saved);
+  }
   // From the left above the medallion, as on the concept's cards (#78).
   const float state_size = 16.5f * s, text_x = x + 30 * s;
-  Text(dl, regular_, state_size, {text_x, y + h - 88 * s}, state_col, state, w - 48 * s);
+  if (!facts) Text(dl, regular_, state_size, {text_x, y + h - 88 * s}, state_col, state, w - 48 * s);
   // When the active profile last saved it.
-  if (installed && index < last_saved_.size() && last_saved_[index]) {
+  if (!facts && installed && index < last_saved_.size() && last_saved_[index]) {
     const std::string when =
         (german_ ? "Zuletzt gespeichert " : "Last saved ") + FileTimeDate(last_saved_[index], german_);
     Text(dl, regular_, 13.5f * s, {text_x, y + h - 66 * s}, Rgba(226, 234, 248), when.c_str(), w - 48 * s);
@@ -1254,16 +1243,87 @@ void LauncherUi::DrawCard(size_t index, float x, float y, float w, float h, bool
   // add its disc.
   if (selected && !BeingUpdated(index) && (can_install || (installed && disc_state == DiscState::kMissing))) {
     const char* go = can_install ? (german_ ? "Installieren" : "Install") : (german_ ? "Disc einlesen" : "Add the disc");
-    const float go_size = 24 * s;
-    const float gw = TextWidth(bold_, go_size, go) + 60 * s;
-    const ImVec2 a{x + (w - gw) * 0.5f, y + h - 142 * s};
-    dl->AddRectFilled(a, {a.x + gw, a.y + 44 * s}, kGoldDark, 22 * s);
-    dl->AddRectFilled({a.x + 3 * s, a.y + 3 * s}, {a.x + gw - 3 * s, a.y + 41 * s}, kGold, 19 * s);
-    Text(dl, bold_, go_size, {a.x + 30 * s, a.y + 8 * s}, Rgba(60, 35, 0), go);
+    DrawCardButton(dl, bold_, {x + w * 0.5f, y + h - 142 * s}, w, s, go);
+  }
+}
+
+// The settings file next to a game's exe, which its F4 menu writes.
+static std::filesystem::path GameSettingsFile(const Found& f) { return f.exe.parent_path() / (UserDataName(f.exe) + ".toml"); }
+
+std::vector<SharedGame> LauncherUi::SharedGames(std::vector<size_t>* which) const {
+  std::vector<SharedGame> games;
+  for (size_t i = 0; i < found_.size() && i < AllGames().size(); ++i) {
+    if (found_[i].exe.empty()) continue;
+    const Game& game = AllGames()[i];
+    games.push_back({game.key, game.name_en, game.name_de, &found_[i].settings,
+                     i < loaders_.size() && loaders_[i].state() == 1 ? loaders_[i].settings() : nullptr});
+    if (which) which->push_back(i);
+  }
+  return games;
+}
+
+bool LauncherUi::WriteIntoGame(size_t game, const std::string& category, const std::string& cvar, const std::string& type,
+                               const std::string& value, NotSaved& not_saved) {
+  Found& f = found_[game];
+  const std::string name = AllGames()[game].name_en;
+  const auto missed = [&](std::vector<size_t>& games) {
+    if (std::find(games.begin(), games.end(), game) == games.end()) games.push_back(game);
+    return false;
+  };
+  // Its update keeps the settings file from before and puts it back at the end (game_install.h): what is written now
+  // would be gone. Only while the setup runs: one still waiting or downloading takes the file as it is then.
+  if (install_process_ && install_game_ == game) {
+    HubWarn("settings for all games: " + cvar + " not written into " + name + ", its update is running");
+    return missed(not_saved.updating);
+  }
+  // The value from before, so a change by mistake can be undone (the file's own, a game may have written it meanwhile).
+  const auto before = ReadIni(GameSettingsFile(f));
+  const auto old = before.find(cvar);
+  HubLog("settings for all games: " + name + ", " + cvar + " was " +
+         (old == before.end() ? std::string("not set") : "\"" + old->second + "\"") + ", becomes \"" + value + "\"");
+  if (!WriteGameSetting(GameSettingsFile(f), category, cvar, type, value)) {
+    HubWarn("settings for all games: could not write " + cvar + " into " + PathUtf8(GameSettingsFile(f)));
+    return missed(not_saved.failed);
+  }
+  f.settings[cvar] = value;  // as ReadIni gives it: without the quotes
+  if (game < loaders_.size()) loaders_[game] = SettingsLoader();
+  return true;
+}
+
+void LauncherUi::SaveSharedGraphics(const std::map<std::string, std::string>& saved, NotSaved not_saved) {
+  std::vector<size_t> which;
+  const std::vector<SharedGame> games = SharedGames(&which);
+  const std::vector<SharedChange> changes = SharedGraphicsChanges(saved, games);
+  if (changes.empty() && not_saved.empty()) return;
+  for (const SharedChange& c : changes) {
+    size_t written = 0;
+    for (const size_t i : c.take) {
+      written += WriteIntoGame(which[i], c.row.category, c.row.cvar, c.row.type, c.value, not_saved);
+    }
+    HubLog("graphics for all games: " + c.row.cvar + " = " + c.value + " in " + std::to_string(written) + " of " +
+           std::to_string(games.size()) + " games");
+    // Where a game kept its own value the row says "Different per game" from now on.
+    const std::string cvar = kForAllGames + c.row.cvar;
+    hub_screen_.Adopt(cvar, SharedGraphicsValue(cvar, games), false);
+  }
+  // The message counts the games as SharedGames has them.
+  for (std::vector<size_t>* list : {&not_saved.failed, &not_saved.updating}) {
+    for (size_t& game : *list) game = size_t(std::find(which.begin(), which.end(), game) - which.begin());
+    std::sort(list->begin(), list->end());
+  }
+  const std::string message = SharedGraphicsMessage(changes, games, not_saved, german_);
+  if (hub_screen_.is_open()) {
+    hub_screen_.ShowMessage(message, not_saved.empty() ? NoticeKind::kGood : NoticeKind::kBad);
+  } else {
+    ShowToast(message, 8.0);  // saved while leaving
   }
 }
 
 void LauncherUi::OpenHubSettings(int page) {
+  // The games' files as they are now: a game started on its own may have saved its F4 menu meanwhile.
+  for (Found& f : found_) {
+    if (!f.exe.empty()) f.settings = ReadIni(GameSettingsFile(f));
+  }
   // The vibration rows show this launcher's value, or while it has none the first game's (its F4
   // may have set one), else the games' default of 100 %.
   HubSettings shown = hub_;
@@ -1292,7 +1352,7 @@ void LauncherUi::OpenHubSettings(int page) {
     }
     if (!first) keys[k.cvar] = common;
   }
-  hub_loader_.SetReady(HubSettingsPages(shown, keys));
+  hub_loader_.SetReady(HubSettingsPages(shown, keys, SharedGames()));
   // What's new in this version, at the bottom right (#44).
   std::vector<std::pair<std::string, std::string>> news;
   for (const WhatsNewLine& line : kWhatsNew) news.emplace_back(line.en, line.de);
@@ -1300,7 +1360,6 @@ void LauncherUi::OpenHubSettings(int page) {
                       std::move(news));
   hub_screen_.Open(german_ ? "Einstellungen von Core of Light" : "Launcher settings", &hub_loader_, {}, page);
   for (int p = 0; p < 2; ++p) rumble_seen_[p].clear();
-  language_label_pending_ = true;
 }
 
 size_t LauncherUi::ImaginatorsIndex() const {
@@ -1330,7 +1389,7 @@ bool LauncherUi::SuperChargersReady() const {
 }
 
 bool LauncherUi::LanguageLabel() {
-  if (!hub_screen_.is_open()) return true;
+  if (!settings_.is_open()) return true;
   std::string en = "Imaginators isn't set up", de = "Imaginators ist nicht eingerichtet";
   if (ImaginatorsReady()) {
     const std::filesystem::path& im_rom = found_[ImaginatorsIndex()].rom;
@@ -1359,40 +1418,52 @@ bool LauncherUi::LanguageLabel() {
       de = languages[i].name_de;
     }
   }
-  // SuperChargers (#77): the install's own two, or the imported one and in whose place.
+  // SuperChargers (#77): the install's own two, or the imported one and in whose place. The disc's own ones by
+  // their English (German) names, as Imaginators' above (ImaginatorsRecomp #19: the two named French two
+  // ways).
   std::string sc_en = "SuperChargers isn't set up", sc_de = "SuperChargers ist nicht eingerichtet";
   if (SuperChargersReady()) {
     const std::filesystem::path& rom = found_[SuperChargersIndex()].rom;
     const std::string now = ImportedLanguage(rom), place = ImportedPlace(rom);
     size_t n = 0;
     const LanguageImport::Language* six = LanguageImport::SuperChargersLanguages(&n);
-    const auto own_name = [&](const std::string& code) -> std::string {
+    const auto name = [&](const std::string& code, bool german) -> std::string {
       for (size_t i = 0; i < n; ++i) {
-        if (code == six[i].code) return six[i].own;
+        if (code == six[i].code) return german ? six[i].name_de : six[i].name_en;
       }
       return code;
     };
     if (now.empty()) {
-      std::string names;
-      for (const std::string& code : SuperChargersInstallLanguages(rom)) names += (names.empty() ? "" : ", ") + own_name(code);
-      sc_en = "The disc's own (" + names + ")";
-      sc_de = "Wie die Disc (" + names + ")";
+      std::string names_en, names_de;
+      for (const std::string& code : SuperChargersInstallLanguages(rom)) {
+        names_en += (names_en.empty() ? "" : ", ") + name(code, false);
+        names_de += (names_de.empty() ? "" : ", ") + name(code, true);
+      }
+      sc_en = names_en.empty() ? "The disc's own" : "The disc's own (" + names_en + ")";
+      sc_de = names_de.empty() ? "Wie die Disc" : "Wie die Disc (" + names_de + ")";
     } else if (now == "?") {
       // An import without a note (tools/german_text.py's, or one that didn't finish): as Imaginators says it.
       sc_en = "Changed (by a tool)";
       sc_de = "Ge\xC3\xA4ndert (mit einem Werkzeug)";
     } else {
-      sc_en = own_name(now) + " (as " + own_name(place) + ")";
-      sc_de = own_name(now) + " (als " + own_name(place) + ")";
+      // The language it took the place of by its own name, as the game's F4 > Game > Language menu and the
+      // import's message show it (language_import.h).
+      std::string place_own = place;
+      for (size_t i = 0; i < n; ++i) {
+        if (place == six[i].code) place_own = six[i].own;
+      }
+      sc_en = place_own.empty() ? name(now, false) : name(now, false) + " (as " + place_own + ")";
+      sc_de = place_own.empty() ? name(now, true) : name(now, true) + " (als " + place_own + ")";
     }
   }
-  const bool sc_done = hub_screen_.SetActionLabel("sc_language", sc_en, sc_de);
-  const bool wiiu_done = WiiuLabel();
-  return hub_screen_.SetActionLabel("im_language", en, de) && sc_done && wiiu_done;
+  const bool sc_done = settings_.SetActionLabel("sc_language", sc_en, sc_de);
+  const bool wiiu_done = WiiuLabel(), update_done = UpdateLabel();
+  return settings_.SetActionLabel("im_language", en, de) && sc_done && wiiu_done && update_done;
 }
 
 bool LauncherUi::WiiuLabel() {
-#ifdef _WIN32
+  // On every system with the converter (Linux too since #173; it was Windows-only, and the Deck kept showing "Add"
+  // after the figures were in, #173 2026-12-04).
   bool done = true;
   for (const bool sc : {true, false}) {
     const bool ready = sc ? SuperChargersReady() : ImaginatorsReady();
@@ -1405,12 +1476,9 @@ bool LauncherUi::WiiuLabel() {
       en = "Add from my Wii U game";
       de = "Aus meinem Wii-U-Spiel hinzuf\xC3\xBCgen";
     }
-    done = hub_screen_.SetActionLabel(sc ? "sc_wiiu" : "im_wiiu", en, de) && done;
+    done = settings_.SetActionLabel(sc ? "sc_wiiu" : "im_wiiu", en, de) && done;
   }
   return done;
-#else
-  return true;
-#endif
 }
 
 void LauncherUi::AskWiiu(bool superchargers) {
@@ -1425,7 +1493,7 @@ void LauncherUi::AskWiiu(bool superchargers) {
   // before the Wii U figures go in, as they keep what it made; LanguageAllowed keeps it from running after), a disc
   // being set up, an update.
   const size_t index = superchargers ? SuperChargersIndex() : ImaginatorsIndex();
-  if (language_import_.running() || import_.running() || BeingUpdated(index)) {
+  if (language_import_.running() || title_update_.running() || import_.running() || BeingUpdated(index)) {
     ShowToast(german_ ? "Warte, bis das Einspielen oder Aktualisieren fertig ist." : "Wait until the import or update is done.",
               8.0);
     return;
@@ -1441,10 +1509,110 @@ void LauncherUi::AskWiiu(bool superchargers) {
   folder_browser_.Open();
 }
 
-// "Take the Wii U figures out of SuperChargers?": A takes them out (the originals back), B keeps them.
-bool LauncherUi::DrawWiiuRemove(float width, float height) {
+TitleUpdateGame LauncherUi::UpdateGame(int which) const {
+  const size_t index = which == 1 ? SuperChargersIndex() : ImaginatorsIndex();
+  TitleUpdateGame game;
+  if (index >= found_.size()) return game;
+  game.name = german_ ? AllGames()[index].name_de : AllGames()[index].name_en;
+  game.title_id = AllGames()[index].title_id;
+  game.rom = found_[index].rom;
+  game.exe = found_[index].exe;
+  return game;
+}
+
+int LauncherUi::UpdateFileFor(const std::filesystem::path& file) {
+  const int game = GameForTitleId(PackedUpdateTitle(file));
+  if (game < 0) return 0;
+  const std::string_view key = AllGames()[size_t(game)].key;
+  return key == "superchargers" ? 1 : key == "imaginators" ? 2 : 0;
+}
+
+bool LauncherUi::UpdateLabel() {
+  bool done = true;
+  for (const int which : {1, 2}) {
+    const char* game = which == 1 ? "SuperChargers" : "Imaginators";
+    const bool ready = which == 1 ? SuperChargersReady() : ImaginatorsReady();
+    std::string en = std::string(game) + " isn't set up", de = std::string(game) + " ist nicht eingerichtet";
+    if (ready && !title_update_.running()) ClearTitleUpdateRest(UpdateGame(which).rom);
+    if (ready && TitleUpdateIn(UpdateGame(which).rom)) {
+      en = "Added (press to take it out)";
+      de = "Drin (dr\xC3\xBC" "cken zum Herausnehmen)";
+    } else if (ready) {
+      en = "Choose file";
+      de = "Datei w\xC3\xA4hlen";
+    }
+    done = settings_.SetActionLabel(which == 1 ? "import_sc_update" : "import_im_update", en, de) && done;
+  }
+  return done;
+}
+
+bool LauncherUi::FilesBusy(size_t index) {
+  if (!language_import_.running() && !wiiu_figures_.running() && !import_.running() && !BeingUpdated(index)) return false;
+  ShowToast(german_ ? "Warte, bis das Einspielen oder Aktualisieren fertig ist." : "Wait until the import or update is done.", 8.0);
+  return true;
+}
+
+bool LauncherUi::StillRuns(size_t index) {
+  const std::vector<Profile> profiles = LoadProfiles(german_);
+  if (std::none_of(profiles.begin(), profiles.end(), [&](const Profile& p) { return GameRuns(found_[index], p); })) return false;
+  const std::string name = german_ ? AllGames()[index].name_de : AllGames()[index].name_en;
+  ShowToast(german_ ? "Beende erst " + name + "." : "Close " + name + " first.", 8.0);
+  return true;
+}
+
+bool LauncherUi::UnpackingUpdate() {
+  if (!title_update_.running()) return false;
+  ShowToast(german_ ? "Warte, bis das Update entpackt ist." : "Wait until the update is unpacked.", 8.0);
+  return true;
+}
+
+void LauncherUi::AskUpdate(int which) {
+  if (title_update_.running()) return;  // its note shows how far it is
+  const size_t index = which == 1 ? SuperChargersIndex() : ImaginatorsIndex();
+  const TitleUpdateGame game = UpdateGame(which);
+  if (!(which == 1 ? SuperChargersReady() : ImaginatorsReady())) {
+    ShowToast(german_ ? game.name + " braucht zuerst seine Xbox-360-Disc." : game.name + " needs its Xbox 360 disc first.", 10.0);
+    return;
+  }
+  if (FilesBusy(index)) return;
+  if (TitleUpdateIn(game.rom)) {
+    if (!StillRuns(index)) update_remove_ = which;
+    return;
+  }
+  // The disc first: most discs in Europe can't take the update, and saying so after the choice would be late.
+  update_for_ = which;
+  title_update_.StartCheck(game, german_);
+}
+
+void LauncherUi::TakeUpdatePackage(const std::filesystem::path& chosen, int which) {
+  if (!which) which = UpdateFileFor(chosen);
+  if (!which) {  // another game's
+    ShowToast(german_ ? "Das ist ein Xbox-360-Update f\xC3\xBCr ein anderes Spiel. Nur SuperChargers und Imaginators nehmen hier eins."
+                      : "That's an Xbox 360 update for another game. Only SuperChargers and Imaginators take one here.",
+              12.0);
+    return;
+  }
+  if (UnpackingUpdate()) return;
+  const size_t index = which == 1 ? SuperChargersIndex() : ImaginatorsIndex();
+  const TitleUpdateGame game = UpdateGame(which);
+  if (!(which == 1 ? SuperChargersReady() : ImaginatorsReady())) {
+    const std::string name = which == 1 ? "SuperChargers" : "Imaginators";
+    ShowToast(german_ ? "Das ist das Update von " + name + ". Richte erst das Spiel und seine Disc ein."
+                      : "That's the update of " + name + ". Set up the game and its disc first.",
+              12.0);
+    return;
+  }
+  if (FilesBusy(index)) return;
+  update_for_ = which;
+  title_update_.Start(chosen, game, german_);
+}
+
+// "Take the Wii U figures out of SuperChargers?": A takes them out (the originals back), B keeps them. The same question
+// for the title update.
+bool LauncherUi::DrawTakeOut(float width, float height) {
   const float u = UiScale(width, height);
-  const bool sc = wiiu_remove_ == 1;
+  const bool update = update_remove_ != 0;
+  const bool sc = (update ? update_remove_ : wiiu_remove_) == 1;
   ImGui::SetNextWindowPos({0, 0});
   ImGui::SetNextWindowSize({width, height});
   ImGui::Begin("wiiuremove", nullptr,
@@ -1456,20 +1624,21 @@ bool LauncherUi::DrawWiiuRemove(float width, float height) {
   DrawBackdrop(dl, width, height, index < background_art_.size() ? background_art_[index] : std::filesystem::path());
   const float bw = 720 * u, bh = 250 * u;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
-  const std::string title = german_ ? std::string("Wii-U-Figuren aus ") + (sc ? "SuperChargers" : "Imaginators") + " nehmen?"
-                                    : std::string("Take the Wii U figures out of ") + (sc ? "SuperChargers" : "Imaginators") + "?";
+  DrawQuestionPanel(dl, width, height, a, b, u);
+  const std::string title = german_ ? std::string(update ? "Titel-Update aus " : "Wii-U-Figuren aus ") + (sc ? "SuperChargers" : "Imaginators") + " nehmen?"
+                                    : std::string(update ? "Take the title update out of " : "Take the Wii U figures out of ") + (sc ? "SuperChargers" : "Imaginators") + "?";
   Text(dl, bold_, 32 * u, {(width - TextWidth(bold_, 32 * u, title.c_str())) * 0.5f, a.y + 30 * u}, kGold, title.c_str());
-  const char* line = german_ ? "Die Originaldateien des Spiels kommen zur\xC3\xBC" "ck; Spielst\xC3\xA4nde bleiben."
-                             : "The game's original files come back; your saves stay.";
+  const char* line = update    ? (german_ ? "Nichts wird gel\xC3\xB6scht; es z\xC3\xA4hlen wieder die Spielst\xC3\xA4nde von vorher."
+                                          : "Nothing is deleted; your saves from before count again.")
+                     : german_ ? "Die Originaldateien des Spiels kommen zur\xC3\xBC" "ck; Spielst\xC3\xA4nde bleiben."
+                               : "The game's original files come back; your saves stay.";
   Text(dl, regular_, 22 * u, {(width - TextWidth(regular_, 22 * u, line)) * 0.5f, a.y + 88 * u}, kDim, line);
   const ImGuiIO& io = ImGui::GetIO();
   auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
     const ImVec2 p{x, a.y + 158 * u}, q{x + 260 * u, a.y + 210 * u};
     const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
-    dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
-    const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 24 * u, label) + HintGlyphWidth(bold_, 24 * u, pad) + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (260 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
     return over && Pressed();
   };
@@ -1477,13 +1646,24 @@ bool LauncherUi::DrawWiiuRemove(float width, float height) {
   const bool no = button(b.x - 320 * u, "B", Rgba(200, 60, 60), german_ ? "Behalten" : "Keep");
   ImGui::End();
   if (yes || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
-    if (!wiiu_figures_.running() && !language_import_.running()) {
+    if (update && (FilesBusy(index) || StillRuns(index))) {
+      // Started or begun while the question was open: the note says so, the update stays.
+    } else if (update) {
+      const std::string kept = TakeTitleUpdateOut(found_[index].rom);
+      ShowToast(kept.empty() ? (german_ ? "Das Update lie\xC3\x9F sich nicht herausnehmen. L\xC3\xA4uft das Spiel noch?"
+                                        : "The update couldn't be taken out. Is the game still running?")
+                             : (german_ ? "Das Update ist heraus. Seine Dateien liegen noch neben dem Spiel, im Ordner " + kept + "."
+                                        : "The update is out. Its files are still beside the game, in the folder " + kept + "."),
+                12.0);
+      language_label_pending_ = true;
+      CountAchievements();  // the saves of the game without it
+    } else if (!wiiu_figures_.running() && !language_import_.running() && !UnpackingUpdate()) {
       wiiu_figures_.StartRestore(sc ? WiiuFigures::Game::kSuperChargers : WiiuFigures::Game::kImaginators,
                                  found_[index].rom, found_[index].exe.parent_path(), german_);
     }
-    wiiu_remove_ = 0;
+    wiiu_remove_ = update_remove_ = 0;
   } else if (no || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-    wiiu_remove_ = 0;
+    wiiu_remove_ = update_remove_ = 0;
   }
   return true;
 }
@@ -1496,8 +1676,8 @@ bool LauncherUi::WiiuBlocksLanguage(bool superchargers) {
       (index >= found_.size() || found_[index].rom.empty() || !WiiuFigures::Installed(found_[index].rom))) {
     return false;
   }
-  ShowToast(german_ ? "Nimm erst die Wii-U-Figuren heraus (Einstellungen), dann l\xC3\xA4sst sich die Sprache \xC3\xA4ndern."
-                    : "Take the Wii U figures out first (settings), then the language can change.",
+  ShowToast(german_ ? "Nimm erst die Wii-U-Figuren heraus (die Zeile darunter), dann l\xC3\xA4sst sich die Sprache \xC3\xA4ndern."
+                    : "Take the Wii U figures out first (the row below), then the language can change.",
             10.0);
   return true;
 }
@@ -1537,7 +1717,7 @@ void LauncherUi::AskLanguage(const std::filesystem::path& source, bool superchar
 void LauncherUi::TakeLanguageDisc(const std::filesystem::path& chosen) {
   const bool for_language = std::exchange(browse_for_language_, false);
   browser_.SetForLanguage(false);
-  if (WiiuBlocksLanguage(for_language && language_for_sc_)) return;
+  if (WiiuBlocksLanguage(for_language && language_for_sc_) || UnpackingUpdate()) return;
   if (for_language && language_for_sc_) {
     std::vector<std::string> has;
     if (!IsSuperChargersDisc(chosen, &has)) {
@@ -1606,8 +1786,7 @@ bool LauncherUi::DrawLanguage(float width, float height) {
   const float row_h = 54 * u;
   const float bw = 800 * u, bh = 236 * u + float(rows) * row_h;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
+  DrawQuestionPanel(dl, width, height, a, b, u);
   const char* title = language_for_sc_ ? (german_ ? "SuperChargers: Sprache" : "SuperChargers: language")
                                        : (german_ ? "Imaginators: Sprache" : "Imaginators: language");
   Text(dl, bold_, 32 * u, {(width - TextWidth(bold_, 32 * u, title)) * 0.5f, a.y + 26 * u}, kGold, title);
@@ -1650,9 +1829,9 @@ bool LauncherUi::DrawLanguage(float width, float height) {
                          ? (german_ ? "Ein paar Minuten; Spielst\xC3\xA4nde bleiben. Zur\xC3\xBC" "ck geht es hier jederzeit."
                                     : "A few minutes; your saves stay. You can go back here any time.")
                      : german_ ? "Etwa eine Minute. Spielst\xC3\xA4nde bleiben; zur\xC3\xBC" "ck geht es jederzeit unter "
-                               "Einstellungen von Core of Light > Imaginators-Sprache."
-                             : "About a minute. Your saves stay; you can go back any time in Launcher settings > "
-                               "Imaginators language.";
+                               "Y > Sprache und Figuren auf der Karte von Imaginators."
+                             : "About a minute. Your saves stay; you can go back any time: Y on Imaginators' card > "
+                               "Language and figures.";
   Text(dl, regular_, 18 * u, {a.x + 40 * u, b.y - 74 * u}, kDim, note, bw - 80 * u);
   ButtonHint(dl, bold_, 22 * u, {a.x + 40 * u, b.y - 42 * u}, "A", Rgba(70, 170, 70), german_ ? "W\xC3\xA4hlen" : "Choose");
   ButtonHint(dl, bold_, 22 * u, {a.x + 250 * u, b.y - 42 * u}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
@@ -1676,6 +1855,7 @@ bool LauncherUi::DrawLanguage(float width, float height) {
   ask_language_ = false;
   const char* game = language_for_sc_ ? "SuperChargers" : "Imaginators";
   if (!(language_for_sc_ ? SuperChargersReady() : ImaginatorsReady()) || language_import_.running()) return true;
+  if (UnpackingUpdate()) return true;
   const std::filesystem::path rom = found_[im].rom;
   if (language_row_ == int(count)) {
     import_was_sc_ = language_for_sc_;
@@ -1709,7 +1889,9 @@ bool LauncherUi::DrawProfileBadge(float width, float u) {
   const ImGuiIO& io = ImGui::GetIO();
   const Profile& p = ActiveProfile();
   const float radius = 30 * u;
-  const std::string label = german_ ? "Profil" : "Profile";
+  // Its game mode when it has one (the owner, 2026-12-22: the mode belongs to the profile, not to one game).
+  const bool on_run = run_kind_ != RunKind::kNormal;
+  const std::string label = on_run ? RunKindName(run_kind_, german_) : german_ ? "Profil" : "Profile";
   const float name_w = std::max(TextWidth(bold_, 24 * u, p.name.c_str()), TextWidth(regular_, 17 * u, label.c_str()));
   const float right = width - 48 * u;
   const ImVec2 c{right - radius, 70 * u};
@@ -1724,26 +1906,11 @@ bool LauncherUi::DrawProfileBadge(float width, float u) {
     dl->AddRect({left - 14 * u, c.y - radius - 8 * u}, {right + 8 * u, c.y + radius + 8 * u}, kGold, radius, 0,
                 2.5f * u);
   }
-  Text(dl, regular_, 17 * u, {c.x - radius - 14 * u - TextWidth(regular_, 17 * u, label.c_str()), c.y - 28 * u}, kDim,
-       label.c_str());
+  Text(dl, regular_, 17 * u, {c.x - radius - 14 * u - TextWidth(regular_, 17 * u, label.c_str()), c.y - 28 * u},
+       on_run ? Rgba(214, 180, 255) : kDim, label.c_str());
   Text(dl, bold_, 24 * u, {c.x - radius - 14 * u - TextWidth(bold_, 24 * u, p.name.c_str()), c.y - 6 * u}, kWhite,
        p.name.c_str());
-  bool drawn = false;
-  if (p.has_picture) {
-    const std::filesystem::path picture = FigurePicture(p.picture_id, p.picture_variant);
-    if (const ImTextureID texture = picture.empty() ? ImTextureID{} : LoadTexture(picture)) {
-      dl->AddCircleFilled(c, radius, Rgba(40, 50, 100));
-      dl->AddImageRounded(texture, {c.x - radius, c.y - radius}, {c.x + radius, c.y + radius}, {0, 0}, {1, 1},
-                          kWhite, radius);
-      drawn = true;
-    }
-  }
-  if (!drawn) {
-    dl->AddCircleFilled(c, radius, Rgba(60, 70, 140));
-    const std::string initial = p.name.empty() ? std::string("?") : p.name.substr(0, 1);
-    Text(dl, bold_, 30 * u, {c.x - TextWidth(bold_, 30 * u, initial.c_str()) * 0.5f, c.y - 17 * u}, kWhite,
-         initial.c_str());
-  }
+  DrawProfilePicture(dl, p, c, radius);
   dl->AddCircle(c, radius, kGold, 48, 2.5f * u);
   // Light round the profile's border (the owner's wish, 2026-10-24: little sparks along it): a glow
   // that breathes, three sparks circling at their own pace and motes drifting off. Off with the
@@ -1846,8 +2013,8 @@ bool LauncherUi::DrawProfileBadge(float width, float u) {
       if (used) {
         text += german_ ? game + " benutzt es." : game + " uses it.";
       } else {
-        text += german_ ? game + " spielt mit dem virtuellen Portal. Zum Benutzen: Einstellungen des Spiels (Y / Tab) > Portal > \"Automatisch\" oder \"Nur echtes USB-Portal\"."
-                        : game + " plays with the virtual portal. To use it: the game's settings (Y / Tab) > Portal > \"Automatic\" or \"Real USB portal only\".";
+        text += german_ ? game + " spielt mit dem virtuellen Portal. F\xC3\xBCr das echte: Einstellungen des Spiels (Y / Tab) > Portal > \"Automatisch\" oder \"Nur echtes Portal\"."
+                        : game + " plays with the virtual portal. To use the real one: the game's settings (Y / Tab) > Portal > \"Automatic\" or \"Real portal only\".";
       }
       ShowToast(text, 10.0);
     }
@@ -1869,6 +2036,7 @@ bool LauncherUi::Draw(float width, float height) {
                        : ask_import_settings_          ? "importquestion"
                        : ask_export_game_              ? "exportgame"
                        : ask_one_game_import_          ? "onegameimport"
+                       : ask_import_figures_           ? "importfigures"
                        : !ask_reimport_.empty()        ? "reimportquestion"
                        : confirm_quit_                 ? "quit"
                        : ask_update_ >= 0              ? "update"
@@ -1876,8 +2044,11 @@ bool LauncherUi::Draw(float width, float height) {
                        : browser_.is_open()             ? "files"
                        : profiles_screen_.is_open()     ? "profiles"
                        : saves_screen_.is_open()        ? "saves"
+                       : coop_screen_.is_open()         ? "coop"
                        : achievements_screen_.is_open() ? "achievements"
                        : ds3_screen_.is_open()          ? "3ds"
+                       : modes_screen_.is_open()        ? "modes"
+                       : first_screen_.is_open()        ? "firstskylander"
                        : figures_screen_.is_open()      ? "figures"
                        : hub_screen_.is_open() || settings_.is_open() ? "settings"
                                                                       : "launcher";
@@ -1890,6 +2061,16 @@ bool LauncherUi::Draw(float width, float height) {
     shown_window_ = window;
     shown_since_ = now;
   }
+  {
+    // The last played game, by the active profile's saves as the first card is chosen. The setting shows while it is stepped
+    // through, before it is saved.
+    int last = -1;
+    for (size_t i = 0; i < last_saved_.size(); ++i) {
+      if (last_saved_[i] && (last < 0 || last_saved_[i] > last_saved_[size_t(last)])) last = int(i);
+    }
+    const std::string stepped = hub_screen_.is_open() ? hub_screen_.EditedValue("font") : std::string();
+    ChooseGameFont(stepped.empty() ? hub_.font : stepped, last);
+  }
   const bool keep = DrawScreens(width, height);
   // What the figure import brought in (#34), over whatever screen is open.
   if (const std::string summary = figure_import_.TakeSummary(); !summary.empty()) {
@@ -1898,6 +2079,18 @@ bool LauncherUi::Draw(float width, float height) {
   if (const std::string summary = wiiu_figures_.TakeSummary(); !summary.empty()) {
     ShowToast(summary, 14.0);
     language_label_pending_ = true;  // the Wii U rows' values come with the language ones
+  }
+  if (const std::string summary = title_update_.TakeSummary(); !summary.empty()) {
+    ShowToast(summary, 14.0);
+    language_label_pending_ = true;
+    CountAchievements();
+  }
+  // Its disc fits: now the package, when the player is still on that page.
+  if (title_update_.TakeChecked() && settings_.is_open() && !browser_.is_open() &&
+      settings_game_ == (update_for_ == 1 ? SuperChargersIndex() : ImaginatorsIndex())) {
+    browser_.SetForLanguage(false);
+    browser_.SetForUpdate(update_for_);
+    browser_.Open();
   }
   if (const std::string summary = language_import_.TakeSummary(); !summary.empty()) {
     ShowToast(summary, 14.0);
@@ -1914,6 +2107,13 @@ bool LauncherUi::Draw(float width, float height) {
         const std::filesystem::path toml = sc.exe.parent_path() / (UserDataName(sc.exe) + ".toml");
         if (WriteGameSetting(toml, "Game", "language", "string", name)) {
           sc.settings["language"] = name;
+          // The import starts from SuperChargers' own settings: an open screen shows the new language at once
+          // (Adopt; its TakeSaved then drops the kept copy), else the kept copy goes so the next look reads the file.
+          if (settings_.is_open() && settings_game_ == SuperChargersIndex()) {
+            settings_.Adopt("language", name);
+          } else if (SuperChargersIndex() < loaders_.size()) {
+            loaders_[SuperChargersIndex()] = SettingsLoader();
+          }
         } else {
           HubWarn("language import: could not set SuperChargers' language to " + std::string(name));
         }
@@ -1931,7 +2131,7 @@ bool LauncherUi::Draw(float width, float height) {
       ApplyHubSettings();
       LoadProfiles(german_);
       for (Found& f : found_) {
-        if (!f.exe.empty()) f.settings = ReadIni(f.exe.parent_path() / (UserDataName(f.exe) + ".toml"));
+        if (!f.exe.empty()) f.settings = ReadIni(GameSettingsFile(f));
       }
       for (SettingsLoader& loader : loaders_) loader = SettingsLoader();
     }
@@ -1949,7 +2149,7 @@ bool LauncherUi::Draw(float width, float height) {
     std::filesystem::path wanted;
     // None while a game starts or runs: Start's music_.Stop() was undone by the launch screen's next
     // frame, and the music went on behind the game (a colleague's Bazzite, #20).
-    if (hub_.title_music && running_key_.empty() && !ds3_process_ && selected_ < found_.size() &&
+    if (hub_.title_music && running_key_.empty() && !ds3_process_ && !coop_process_ && selected_ < found_.size() &&
         !found_[selected_].exe.empty()) {
       wanted = TitleMusicFile(selected_);
     }
@@ -1999,8 +2199,7 @@ bool LauncherUi::Draw(float width, float height) {
       if (const std::string v = hub_screen_.EditedValue("music_volume"); !v.empty()) volume = std::atoi(v.c_str());
     }
     music_.SetLoudness(float(std::clamp(volume, 0, 100)) / 100.0f);
-    music_.Play(wanted);
-    music_.Update(ImGui::GetIO().DeltaTime);
+    music_.Play(wanted);  // the player's own thread fades and opens (#203)
   }
   // The animation: the frame's vertices of that window moved and faded (the first 0.32 s): a
   // screen slides in from the left, the start screen rises when it comes back.
@@ -2027,6 +2226,7 @@ bool LauncherUi::Draw(float width, float height) {
 // export writes): the game writes them, hidden and muted, one game at a time and after the title
 // music (games.h StartPictureExport). The library, the cards and the achievements then have them.
 LauncherUi::~LauncherUi() {
+  title_update_.Stop();
   if (pictures_process_) TerminateAndCloseProcess(pictures_process_);
   if (export_process_) TerminateAndCloseProcess(export_process_);
 }
@@ -2044,12 +2244,16 @@ void LauncherUi::UpdatePictureExport() {
     CountAchievements();
   }
   if (export_process_ || starting_ || install_process_ || import_.running() || NoGameArt()) return;
+  if (wiiu_figures_.running()) return;  // it changes the archives the pictures come from
   for (size_t i = 0; i < found_.size(); ++i) {
     const Found& f = found_[i];
-    if (pictures_tried_[i] || f.exe.empty() || f.disc.load() != DiscState::kMatches) continue;
+    const bool again = pictures_again_ == i;
+    if ((pictures_tried_[i] && !again) || f.exe.empty() || f.disc.load() != DiscState::kMatches) continue;
     std::error_code ec;
-    if (std::filesystem::is_regular_file(PicturesDir(i) / "achievements.txt", ec)) continue;
+    // The game adds the pictures that are missing, so a run after an import costs only its half minute.
+    if (!again && std::filesystem::is_regular_file(PicturesDir(i) / "achievements.txt", ec)) continue;
     pictures_tried_[i] = true;
+    if (again) pictures_again_.reset();
     if (StartPictureExport(i, f, &pictures_process_)) {
       pictures_game_ = i;
       pictures_since_ = ImGui::GetTime();
@@ -2102,10 +2306,11 @@ bool LauncherUi::DrawStarting(float width, float height) {
                starting_game_ < background_art_.size() ? background_art_[starting_game_] : std::filesystem::path());
   const Game& game = AllGames()[std::min(starting_game_, AllGames().size() - 1)];
   const std::string title = german_ ? std::string(game.name_de) + " startet ..." : std::string(game.name_en) + " is starting ...";
-  Text(dl, bold_, 44 * u, {(width - TextWidth(bold_, 44 * u, title.c_str())) * 0.5f, height * 0.42f}, kGold,
+  // In the upper part: the games' backgrounds have their logo in the lower right half.
+  Text(dl, bold_, 44 * u, {(width - TextWidth(bold_, 44 * u, title.c_str())) * 0.5f, height * 0.28f}, kGold,
        title.c_str());
   // A ring of dots turning, so it doesn't look stuck.
-  const ImVec2 c{width * 0.5f, height * 0.42f + 110 * u};
+  const ImVec2 c{width * 0.5f, height * 0.28f + 110 * u};
   const double t = ImGui::GetTime() - starting_since_;
   for (int i = 0; i < 12; ++i) {
     const float a = float(i) / 12.0f * 6.2832f;
@@ -2131,8 +2336,7 @@ bool LauncherUi::DrawQuitConfirm(float width, float height) {
                selected_ < background_art_.size() ? background_art_[selected_] : std::filesystem::path());
   const float bw = 560 * u, bh = 210 * u;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
+  DrawQuestionPanel(dl, width, height, a, b, u);
   const char* title = german_ ? "Core of Light beenden?" : "Quit Core of Light?";
   Text(dl, bold_, 34 * u, {(width - TextWidth(bold_, 34 * u, title)) * 0.5f, a.y + 40 * u}, kGold, title);
   // The two answers as buttons with their pad button.
@@ -2140,8 +2344,8 @@ bool LauncherUi::DrawQuitConfirm(float width, float height) {
   auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
     const ImVec2 p{x, a.y + 120 * u}, q{x + 220 * u, a.y + 172 * u};
     const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
-    dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
-    const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 24 * u, label) + HintGlyphWidth(bold_, 24 * u, pad) + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (220 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
     return over && Pressed();
   };
@@ -2169,25 +2373,25 @@ bool LauncherUi::DrawImportQuestion(float width, float height) {
   DrawBackdrop(dl, width, height, {});
   const float bw = 720 * u, bh = 290 * u;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
+  DrawQuestionPanel(dl, width, height, a, b, u);
   const char* title = german_ ? "Einstellungen ersetzen?" : "Replace the settings?";
   Text(dl, bold_, 34 * u, {(width - TextWidth(bold_, 34 * u, title)) * 0.5f, a.y + 30 * u}, kGold, title);
   std::string games;
   for (const std::string& g : data_transfer_.settings_differ()) games += (games.empty() ? "" : ", ") + g;
   const std::string text =
-      (german_ ? "Schon mit eigenen Einstellungen auf diesem PC: " : "Already with settings of their own on this PC: ") + games +
+      (german_ ? "Diese Spiele haben hier schon Einstellungen: " : "These games already have settings on this "
+                                                                   "PC: ") + games +
       (german_ ? ". Durch die aus der Datei ersetzen? Die jetzigen bleiben als Kopie daneben. Alles andere kommt so "
-                 "oder so dazu, ohne etwas zu \xC3\xBC" "berschreiben."
-               : ". Replace them with the ones from the file? The ones there now stay as a copy beside them. "
-                 "Everything else comes in either way, without overwriting anything.");
+                 "oder so dazu, ohne etwas ungefragt zu \xC3\xBC" "berschreiben."
+               : ". Replace them with the ones from the file? The current ones are kept as a copy next to them. "
+                 "Everything else is imported either way, and nothing is overwritten without asking.");
   dl->AddText(regular_, 20 * u, {a.x + 36 * u, a.y + 88 * u}, kWhite, text.c_str(), nullptr, bw - 72 * u);
   const ImGuiIO& io = ImGui::GetIO();
   auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
     const ImVec2 p{x, b.y - 76 * u}, q{x + 280 * u, b.y - 24 * u};
     const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
-    dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
-    const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 24 * u, label) + HintGlyphWidth(bold_, 24 * u, pad) + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (280 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
     return over && Pressed();
   };
@@ -2196,10 +2400,72 @@ bool LauncherUi::DrawImportQuestion(float width, float height) {
   ImGui::End();
   if (replace || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
     ask_import_settings_ = false;
-    data_transfer_.StartImport(true);
+    StartDataImport(true);
   } else if (keep || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     ask_import_settings_ = false;
-    data_transfer_.StartImport(false);
+    StartDataImport(false);
+  }
+  return true;
+}
+
+void LauncherUi::StartDataImport(bool replace_settings) {
+  import_replace_settings_ = replace_settings;
+  ask_import_figures_ = !data_transfer_.figures_differ().empty();
+  if (!ask_import_figures_) data_transfer_.StartImport(replace_settings, false);
+}
+
+// The figures here that differ from the file's (#279): someone who plays on two devices wants the levels and gold of
+// the other one with its save. Yours go into Backups\Figures first.
+bool LauncherUi::DrawImportFiguresQuestion(float width, float height) {
+  const float u = UiScale(width, height);
+  ImGui::SetNextWindowPos({0, 0});
+  ImGui::SetNextWindowSize({width, height});
+  ImGui::Begin("importfigures", nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground |
+                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                   ImGuiWindowFlags_NoNav);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  DrawBackdrop(dl, width, height, {});
+  const float bw = 720 * u, bh = 290 * u;
+  const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
+  DrawQuestionPanel(dl, width, height, a, b, u);
+  const char* title = german_ ? "Skylander ersetzen?" : "Replace your Skylanders?";
+  Text(dl, bold_, 34 * u, {(width - TextWidth(bold_, 34 * u, title)) * 0.5f, a.y + 30 * u}, kGold, title);
+  const std::vector<std::string>& names = data_transfer_.figures_differ();
+  std::string some;
+  for (size_t i = 0; i < names.size() && i < 3; ++i) some += (i ? ", " : "") + names[i];
+  if (names.size() > 3) some += ", ...";
+  const std::string text =
+      (german_ ? "In der Datei anders als hier: " : "Different in the file: ") + std::to_string(names.size()) + " (" + some + "). " +
+      (german_ ? "Durch die aus der Datei ersetzen, mit deren Stufe, Gold und Verbesserungen? Deine werden vorher "
+                 "gesichert, "
+                 "das Portal-Men\xC3\xBC im Spiel kann sie zur\xC3\xBC" "ckholen."
+               : "Replace them with the ones from the file, with their level, gold and upgrades? Yours are backed up "
+                 "first, and the portal menu in the game can put them back.");
+  dl->AddText(regular_, 20 * u, {a.x + 36 * u, a.y + 88 * u}, kWhite, text.c_str(), nullptr, bw - 72 * u);
+  const ImGuiIO& io = ImGui::GetIO();
+  auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
+    const ImVec2 p{x, b.y - 76 * u}, q{x + 280 * u, b.y - 24 * u};
+    const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 24 * u, label) + HintGlyphWidth(bold_, 24 * u, pad) + 24 * u * 0.4f;
+    ButtonHint(dl, bold_, 24 * u, {p.x + (280 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
+    return over && Pressed();
+  };
+  const bool replace = button(a.x + 50 * u, "A", Rgba(70, 170, 70), german_ ? "Ersetzen" : "Replace");
+  const bool keep = button(b.x - 330 * u, "B", Rgba(200, 60, 60), german_ ? "Meine behalten" : "Keep mine");
+  ImGui::End();
+  if (replace || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+    // Not while a game runs: it would write the Skylander on its portal back over the file's.
+    if (!running_key_.empty()) {
+      ShowToast(german_ ? "Schlie\xC3\x9F" "e zuerst das Spiel." : "Close the game first.", 8.0);
+      return true;
+    }
+    ask_import_figures_ = false;
+    data_transfer_.StartImport(import_replace_settings_, true);
+  } else if (keep || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    ask_import_figures_ = false;
+    data_transfer_.StartImport(import_replace_settings_, false);
   }
   return true;
 }
@@ -2222,8 +2488,7 @@ bool LauncherUi::DrawExportGame(float width, float height) {
   const float row_h = 54 * u;
   const float bw = 800 * u, bh = 236 * u + float(rows) * row_h;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
+  DrawQuestionPanel(dl, width, height, a, b, u);
   const char* title = german_ ? "Spielst\xC3\xA4nde eines Spiels teilen" : "Share one game's saves";
   Text(dl, bold_, 32 * u, {(width - TextWidth(bold_, 32 * u, title)) * 0.5f, a.y + 26 * u}, kGold, title);
   const char* line = german_ ? "Welches Spiel? Seine Spielst\xC3\xA4nde kommen in eine Datei " COL_IN_DESKTOP_DE ", ohne die "
@@ -2636,27 +2901,28 @@ bool LauncherUi::DrawOneGameImportQuestion(float width, float height) {
   DrawBackdrop(dl, width, height, {});
   const float bw = 720 * u, bh = 290 * u;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
+  DrawQuestionPanel(dl, width, height, a, b, u);
   const Game& g = AllGames()[size_t(std::max(0, data_transfer_.one_game()))];
   const std::string title = std::string(german_ ? g.name_de : g.name_en) +
                             (german_ ? ": Spielst\xC3\xA4nde ersetzen?" : ": replace the saves?");
   Text(dl, bold_, 34 * u, {(width - TextWidth(bold_, 34 * u, title.c_str())) * 0.5f, a.y + 30 * u}, kGold, title.c_str());
   char text[400];
   std::snprintf(text, sizeof(text),
-                german_ ? "In der Datei: %zu Spielst\xC3\xA4nde. Sie ersetzen deine %zu; deine kommen vorher in die "
-                          "Kopien (RT auf der Karte holt einen zur\xC3\xBC" "ck). Figuren aus der Datei kommen dazu, "
-                          "ohne etwas zu \xC3\xBC" "berschreiben."
-                        : "In the file: %zu saves. They replace your %zu; yours go into the copies first (RT on the "
-                          "card puts one back). Figures in the file come in without overwriting anything.",
+                german_ ? "Spielst\xC3\xA4nde in der Datei: %zu, deine hier: %zu. Deine werden zuerst gesichert (RT "
+                          "auf der Karte holt einen zur\xC3\xBC" "ck), dann durch die aus der Datei ersetzt. Bevor "
+                          "eine deiner "
+                          "Figuren ersetzt wird, fragt Core of Light."
+                        : "Saves in the file: %zu, yours here: %zu. Yours go into the backups first (RT on the card puts "
+                          "one back), then the file's take their place. You're asked before any of your figures is "
+                          "replaced.",
                 data_transfer_.one_game_saves(), data_transfer_.one_game_saves_here());
   dl->AddText(regular_, 20 * u, {a.x + 36 * u, a.y + 88 * u}, kWhite, text, nullptr, bw - 72 * u);
   const ImGuiIO& io = ImGui::GetIO();
   auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
     const ImVec2 p{x, b.y - 76 * u}, q{x + 280 * u, b.y - 24 * u};
     const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
-    dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
-    const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 24 * u, label) + HintGlyphWidth(bold_, 24 * u, pad) + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (280 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
     return over && Pressed();
   };
@@ -2671,7 +2937,7 @@ bool LauncherUi::DrawOneGameImportQuestion(float width, float height) {
                     (german_ ? "." : " first."),
                 8.0);
     } else {
-      data_transfer_.StartImport(false);
+      StartDataImport(false);
     }
   } else if (back || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     ask_one_game_import_ = false;
@@ -2691,20 +2957,19 @@ bool LauncherUi::DrawReimportQuestion(float width, float height) {
   DrawBackdrop(dl, width, height, {});
   const float bw = 720 * u, bh = 290 * u;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
-  const char* title = german_ ? "Spieldateien fehlen" : "Game files are missing";
+  DrawQuestionPanel(dl, width, height, a, b, u);
+  const char* title = german_ ? "Disc-Dateien fehlen" : "Game files are missing";
   Text(dl, bold_, 34 * u, {(width - TextWidth(bold_, 34 * u, title)) * 0.5f, a.y + 30 * u}, kGold, title);
   const std::string text = ask_reimport_ +
                            (german_ ? ". Die Disc noch einmal einlesen? Spielst\xC3\xA4nde und Einstellungen bleiben."
-                                    : ". Take the disc again? Saves and settings stay.");
+                                    : ". Set up the disc again? Saves and settings stay.");
   dl->AddText(regular_, 20 * u, {a.x + 36 * u, a.y + 88 * u}, kWhite, text.c_str(), nullptr, bw - 72 * u);
   const ImGuiIO& io = ImGui::GetIO();
   auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
     const ImVec2 p{x, b.y - 76 * u}, q{x + 280 * u, b.y - 24 * u};
     const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
-    dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
-    const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 24 * u, label) + HintGlyphWidth(bold_, 24 * u, pad) + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (280 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
     return over && Pressed();
   };
@@ -2824,8 +3089,7 @@ bool LauncherUi::DrawUpdateConfirm(float width, float height) {
   DrawBackdrop(dl, width, height, index < background_art_.size() ? background_art_[index] : std::filesystem::path());
   const float bw = 640 * u, bh = 260 * u;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
+  DrawQuestionPanel(dl, width, height, a, b, u);
   const Game& game = AllGames()[index];
   const std::string title = (german_ ? "Update f\xC3\xBCr " : "Update for ") + std::string(german_ ? game.name_de : game.name_en);
   Text(dl, bold_, 32 * u, {(width - TextWidth(bold_, 32 * u, title.c_str())) * 0.5f, a.y + 30 * u}, kGold, title.c_str());
@@ -2843,8 +3107,8 @@ bool LauncherUi::DrawUpdateConfirm(float width, float height) {
   auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
     const ImVec2 p{x, a.y + 170 * u}, q{x + 260 * u, a.y + 222 * u};
     const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
-    dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
-    const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 24 * u, label) + HintGlyphWidth(bold_, 24 * u, pad) + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (260 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
     return over && Pressed();
   };
@@ -2853,14 +3117,20 @@ bool LauncherUi::DrawUpdateConfirm(float width, float height) {
   ImGui::End();
   if (yes || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
     ask_update_ = -1;
+    // Back to picking the game to host, the update runs.
+    coop_host_pick_ = std::exchange(ask_update_to_host_, false);
     if (!BeginInstall(index, true)) {
       error_ = german_ ? "Der Installer lie\xC3\x9F sich nicht starten" : "Could not start the installer";
-      error_until_ = ImGui::GetTime() + 6.0;
+      ShowNotice(NoticeKind::kBad, 6.0);
     }
   } else if (no || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     ask_update_ = -1;
     if (index < update_put_off_.size()) update_put_off_[index] = true;
-    Start(index);
+    if (std::exchange(ask_update_to_host_, false)) {
+      HostGame(index);
+    } else {
+      Start(index);
+    }
   }
   return true;
 }
@@ -2928,7 +3198,7 @@ void LauncherUi::StartUpdateCheck(bool manual, const std::string& why) {
   // The repository, its asset's name before "-<version>" and the asset's extension: the launcher's
   // setup, or its ZIP for the portable one (portable.h), and each game's setup.
   struct Wanted {
-    std::string repo, prefix, extension;
+    std::string repo, prefix, extension, installed;
   };
 #ifdef _WIN32
   std::vector<Wanted> repos = {portable_ ? Wanted{"SkylandersCoreOfLight", kPortablePrefix, kPortableExtension}
@@ -2945,12 +3215,14 @@ void LauncherUi::StartUpdateCheck(bool manual, const std::string& why) {
     repos.push_back({game.repo, std::string(game.repo), std::string("-linux-") + COREOFLIGHT_LINUX_ARCH + ".tar.gz"});
   }
 #endif
+  repos[0].installed = COREOFLIGHT_VERSION;
+  for (size_t i = 0; i < AllGames().size() && i < installed_versions_.size(); ++i) repos[i + 1].installed = installed_versions_[i];
   std::thread([work = work_, repos] {
     std::vector<Release> found;
     bool answered = false;
     for (const Wanted& w : repos) {
       bool this_one = false;
-      if (auto release = FetchLatestRelease(w.repo, w.prefix, w.extension, "v", &this_one)) found.push_back(*release);
+      if (auto release = FetchLatestRelease(w.repo, w.prefix, w.extension, "v", &this_one, w.installed)) found.push_back(*release);
       answered = answered || this_one;
     }
     // Nothing at all: no network (or GitHub down); the releases known before stay.
@@ -3016,6 +3288,11 @@ void LauncherUi::UpdateReleases() {
     HubLog("updates: " + (newer.empty() ? std::string("every installed game is up to date") : "newer: " + newer) +
            (hub_update_ ? ", Core of Light " + hub_update_->version : std::string()));
   }
+  // For a co-op session: only the launcher's own update is said (it brings the add-on), no game is updated under it.
+  if (std::exchange(coop_check_, false) && !manual) {
+    SayCoopUpdate();
+    return;
+  }
   if (!manual) AutoUpdateGames();
   if (manual) {
     // A newer launcher: its own question comes up (DrawHubUpdate); the games' updates: asked here.
@@ -3029,7 +3306,7 @@ void LauncherUi::UpdateReleases() {
     } else if (games) {
       ask_updates_found_ = true;
     } else {
-      ShowToast(german_ ? "Kein neues Update: alles ist auf dem neuesten Stand (Core of Light " COREOFLIGHT_VERSION ")"
+      ShowToast(german_ ? "Kein neues Update: Alles ist auf dem neuesten Stand (Core of Light " COREOFLIGHT_VERSION ")"
                         : "No new update: everything is up to date (Core of Light " COREOFLIGHT_VERSION ")");
     }
   }
@@ -3055,6 +3332,11 @@ void LauncherUi::ReinstallPending() {
   }
   HubLog("install: " + std::string(AllGames()[game].name_en) + " reinstalled from " + PathUtf8(setups_[game].filename()));
   ShowToast(name + (german_ ? " wird neu installiert: " : " is being reinstalled: ") + SetupVersion(AllGames()[game], setups_[game]), 8.0);
+}
+
+void LauncherUi::ShowNotice(NoticeKind kind, double seconds) {
+  error_kind_ = kind;
+  error_until_ = ImGui::GetTime() + seconds;
 }
 
 void LauncherUi::ShowToast(const std::string& text, double seconds) {
@@ -3089,6 +3371,10 @@ void LauncherUi::DrawToast(float width, float height, bool start_screen) {
     text = (german_ ? "Wii-U-Figuren: " : "Wii U figures: ") + (step.empty() ? std::string("...") : step);
     spinning = true;
     progress = wiiu_figures_.progress();
+  } else if (title_update_.running()) {
+    text = std::string(update_for_ == 1 ? "SuperChargers: " : "Imaginators: ") + title_update_.step();
+    spinning = true;
+    progress = title_update_.progress();
   } else if (language_import_.running()) {
     const std::string step = language_import_.step();
     text = (german_ ? "Imaginators-Sprache: " : "Imaginators language: ") + (step.empty() ? std::string("...") : step);
@@ -3098,29 +3384,14 @@ void LauncherUi::DrawToast(float width, float height, bool start_screen) {
     text = toast_;
   }
   if (text.empty()) return;
-  ImDrawList* dl = ImGui::GetForegroundDrawList();
-  const float size = 20 * u;
-  const float pad = 18 * u, icon = spinning ? 28 * u : 0.0f;
-  const float w = std::min(width - 96 * u, TextWidth(regular_, size, text.c_str()) + 2 * pad + icon);
-  const float h = (progress >= 0 ? 66 : 48) * u;
-  // The start screen has room above its hints; on the other screens (the settings) that is where
-  // the description is, and the toast covered it (the owner, "Nach Updates suchen"): there it sits
-  // at the top right, next to the screen's title.
-  const ImVec2 b = start_screen ? ImVec2{width - 48 * u, height - 96 * u} : ImVec2{width - 48 * u, 30 * u + h};
-  const ImVec2 a{b.x - w, b.y - h};
-  dl->AddRectFilled(a, b, Rgba(20, 26, 64, 245), 16 * u);
-  dl->AddRect(a, b, kGold, 16 * u, 0, 2 * u);
-  if (spinning) {
-    const ImVec2 c{a.x + pad + 8 * u, a.y + 24 * u};
-    const float a0 = float(ImGui::GetTime()) * 5.0f;
-    dl->PathArcTo(c, 8 * u, a0, a0 + 4.2f, 24);
-    dl->PathStroke(kGold, 0, 2.5f * u);
-  }
-  Text(dl, regular_, size, {a.x + pad + icon, a.y + 12 * u}, kWhite, text.c_str(), w - 2 * pad - icon + 8 * u);
-  if (progress >= 0) {
-    const ImVec2 p{a.x + pad, a.y + 46 * u}, q{b.x - pad, a.y + 54 * u};
-    dl->AddRectFilled(p, q, Rgba(40, 50, 100), 4 * u);
-    dl->AddRectFilled(p, {p.x + (q.x - p.x) * std::clamp(progress, 0.0f, 1.0f), q.y}, kGold, 4 * u);
+  // The start screen has its messages at the top left, beside the title; on the other screens the title is there and
+  // the message at the top right.
+  const NoticeKind kind = spinning ? NoticeKind::kBusy : NoticeKind::kInfo;
+  if (start_screen) {
+    notice_y_ = DrawNotice(ImGui::GetForegroundDrawList(), bold_, regular_, {36 * u, notice_y_}, false, notice_most_, u, kind, text, progress);
+  } else {
+    DrawNotice(ImGui::GetForegroundDrawList(), bold_, regular_, {width - 40 * u, 18 * u}, true, std::min(560 * u, width - 80 * u), u, kind,
+               text, progress);
   }
 }
 
@@ -3146,8 +3417,7 @@ bool LauncherUi::DrawUpdatesFound(float width, float height) {
   }
   const float bw = 680 * u, bh = (200 + 30 * float(lines.size())) * u;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
+  DrawQuestionPanel(dl, width, height, a, b, u);
   const char* title = german_ ? "Updates gefunden" : "Updates found";
   Text(dl, bold_, 32 * u, {(width - TextWidth(bold_, 32 * u, title)) * 0.5f, a.y + 28 * u}, kGold, title);
   float y = a.y + 80 * u;
@@ -3162,8 +3432,8 @@ bool LauncherUi::DrawUpdatesFound(float width, float height) {
   auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
     const ImVec2 p{x, b.y - 74 * u}, q{x + 260 * u, b.y - 22 * u};
     const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
-    dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
-    const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 24 * u, label) + HintGlyphWidth(bold_, 24 * u, pad) + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (260 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
     return over && Pressed();
   };
@@ -3191,6 +3461,8 @@ void LauncherUi::ApplyReleases() {
       // on arm64) never goes onto this machine.
       if (!AssetFitsThisPlatform(r.asset)) continue;
       if (r.repo != game.repo) continue;
+      // From an earlier check, when a beta was installed here: a stable version is offered stable ones only.
+      if (!BetterRelease(r.version, "", i < installed_versions_.size() ? installed_versions_[i] : std::string())) continue;
       // The release's setup when it's newer than the one here, or there is none here.
       if (setups_[i].empty() || VersionLess(SetupVersion(game, setups_[i]), r.version)) {
         setups_[i] = DownloadsDir() / LocalAssetPath(r);
@@ -3221,6 +3493,7 @@ void LauncherUi::ApplyReleases() {
 #endif
 #ifndef __ANDROID__
   for (const Release& r : releases_) {
+    if (!BetterRelease(r.version, "", COREOFLIGHT_VERSION)) continue;
     if (r.repo == "SkylandersCoreOfLight" && r.asset.ends_with(extension) && VersionLess(COREOFLIGHT_VERSION, r.version)) {
       hub_update_ = r;
     }
@@ -3229,6 +3502,15 @@ void LauncherUi::ApplyReleases() {
 }
 
 bool LauncherUi::Downloading() const { return work_ && work_->download.load() == 1; }
+
+// The setup screen is drawn before UpdateDownload in a frame. A download that has just ended (2 or
+// 3) is not Downloading() any more, but its install has not started either: without this the setup
+// took the game for failed ("Installation stopped") and its next game's download replaced the one
+// that had just ended (seen on a Steam Deck, where every setup is downloaded first).
+bool LauncherUi::InstallPending() const {
+  if (install_process_ || Downloading()) return true;
+  return work_ && !work_->hub && work_->download.load() != 0;
+}
 
 bool LauncherUi::DownloadingFor(size_t game) const { return Downloading() && !work_->hub && work_->game == game; }
 
@@ -3288,7 +3570,7 @@ void LauncherUi::UpdateQueue() {
     for (size_t i = 0; i < update_failed_.size(); ++i) text += (i ? ", " : "") + update_failed_[i];
   }
   error_ = text;
-  error_until_ = ImGui::GetTime() + 8.0;
+  ShowNotice(update_failed_.empty() ? NoticeKind::kGood : NoticeKind::kBad, 8.0);
   update_total_ = 0;
   update_failed_.clear();
   if (hub_update_) hub_update_put_off_ = false;
@@ -3296,6 +3578,247 @@ void LauncherUi::UpdateQueue() {
 
 // The button on the start screen while there are updates (click, LT or U), and while they run
 // which game is on and how far.
+// "Play together" at the top, left of the controllers (the owner, 2026-12-13: a button on the start screen): two
+// small portals with the link between them, then the name; framed in gold when chosen with the pad. True when clicked.
+std::vector<LauncherUi::Place> LauncherUi::Places() const {
+  std::vector<Place> places{Place::kFigures, Place::kModes};
+  if (coop_available_) places.push_back(Place::kTogether);
+  for (const Place place : {Place::kAchievements, Place::kSaves, Place::k3ds, Place::kSettings}) {
+#ifdef __ANDROID__
+    if (place == Place::k3ds) continue;  // no 3DS games there
+#endif
+    places.push_back(place);
+  }
+  return places;
+}
+
+void LauncherUi::OpenPlace(Place place) {
+  switch (place) {
+    case Place::kFigures:
+      figures_screen_.Configure(hub_.figures_only_mine, hub_.figures_marks, hub_.figures_progress, hub_.figures_edit);
+      figures_screen_.Open(FiguresDir(), &found_);
+      break;
+    case Place::kModes:
+      modes_screen_.Open(found_, !running_key_.empty());
+      break;
+    case Place::kTogether:
+      OpenCoop();
+      break;
+    case Place::kAchievements:
+      achievements_screen_.Open(selected_, &found_);
+      break;
+    case Place::kSaves:
+      if (selected_ < found_.size() && !found_[selected_].exe.empty()) {
+        saves_screen_.Open(selected_, found_[selected_].exe, GameBackground(selected_));
+      } else {
+        ShowToast(german_ ? "Dieses Spiel ist noch nicht eingerichtet." : "This game isn't set up yet.", 5.0);
+      }
+      break;
+    case Place::k3ds:
+      ds3_screen_.Open();
+      break;
+    case Place::kSettings:
+      OpenHubSettings(0);
+      break;
+  }
+}
+
+namespace {
+
+// A place's symbol, drawn from lines in a circle of radius `r`.
+void DrawPlaceSign(ImDrawList* dl, int place, ImVec2 c, float r, ImU32 col) {
+  const float line = r * 0.13f;
+  const auto at = [&](float x, float y) { return ImVec2{c.x + x * r, c.y + y * r}; };
+  switch (place) {
+    case 0:  // a figure on its base
+      dl->AddCircle(at(0, -0.62f), r * 0.24f, col, 24, line);
+      dl->PathArcTo(at(0, 0.28f), r * 0.42f, IM_PI, 2 * IM_PI, 20);
+      dl->PathStroke(col, 0, line);
+      dl->AddEllipse(at(0, 0.42f), {r * 0.78f, r * 0.27f}, col, 0, 36, line);
+      dl->PathEllipticalArcTo(at(0, 0.64f), {r * 0.78f, r * 0.27f}, 0, 0, IM_PI, 24);
+      dl->PathStroke(col, 0, line);
+      break;
+    case 1: {  // a gem
+      const ImVec2 gem[] = {at(0, -0.85f), at(0.58f, -0.3f), at(0.58f, 0.3f), at(0, 0.85f), at(-0.58f, 0.3f), at(-0.58f, -0.3f)};
+      dl->AddConvexPolyFilled(gem, 6, IM_COL32(168, 74, 228, 255));
+      dl->AddTriangleFilled(gem[0], gem[5], c, IM_COL32(206, 128, 250, 255));
+      dl->AddTriangleFilled(gem[0], c, gem[1], IM_COL32(186, 98, 240, 255));
+      dl->AddPolyline(gem, 6, col, ImDrawFlags_Closed, line);
+      break;
+    }
+    case 2:  // two players
+      dl->AddCircle(at(-0.32f, -0.36f), r * 0.29f, col, 24, line);
+      dl->PathArcTo(at(-0.32f, 0.62f), r * 0.5f, IM_PI, 2 * IM_PI, 20);
+      dl->PathStroke(col, 0, line);
+      dl->AddCircle(at(0.42f, -0.44f), r * 0.24f, col, 24, line);
+      dl->PathArcTo(at(0.42f, 0.46f), r * 0.44f, -0.42f * IM_PI, 0, 14);
+      dl->PathStroke(col, 0, line);
+      break;
+    case 3: {  // a cup
+      const ImVec2 cup[] = {at(-0.4f, -0.72f), at(0.4f, -0.72f), at(0.36f, -0.12f), at(0.14f, 0.16f), at(-0.14f, 0.16f), at(-0.36f, -0.12f)};
+      dl->AddPolyline(cup, 6, col, ImDrawFlags_Closed, line);
+      dl->PathArcTo(at(-0.42f, -0.4f), r * 0.24f, 0.45f * IM_PI, 1.5f * IM_PI, 14);
+      dl->PathStroke(col, 0, line);
+      dl->PathArcTo(at(0.42f, -0.4f), r * 0.24f, -0.5f * IM_PI, 0.55f * IM_PI, 14);
+      dl->PathStroke(col, 0, line);
+      dl->AddLine(at(0, 0.16f), at(0, 0.6f), col, line);
+      dl->AddLine(at(-0.36f, 0.68f), at(0.36f, 0.68f), col, line);
+      break;
+    }
+    case 4: {  // a disk
+      const ImVec2 disk[] = {at(-0.62f, -0.62f), at(0.4f, -0.62f), at(0.62f, -0.4f), at(0.62f, 0.62f), at(-0.62f, 0.62f)};
+      dl->AddPolyline(disk, 5, col, ImDrawFlags_Closed, line);
+      dl->AddRect(at(-0.32f, -0.62f), at(0.26f, -0.22f), col, 0, 0, line);
+      dl->AddRect(at(-0.36f, 0.14f), at(0.36f, 0.62f), col, 0, 0, line);
+      break;
+    }
+    case 5:  // two screens, one under the other
+      dl->AddRect(at(-0.62f, -0.72f), at(0.62f, 0.0f), col, r * 0.1f, 0, line);
+      dl->AddRect(at(-0.62f, 0.06f), at(0.62f, 0.74f), col, r * 0.1f, 0, line);
+      dl->AddRect(at(-0.26f, 0.2f), at(0.26f, 0.6f), col, 0, 0, line * 0.8f);
+      break;
+    default:  // a cogwheel
+      dl->AddCircle(c, r * 0.5f, col, 32, line);
+      dl->AddCircle(c, r * 0.2f, col, 20, line);
+      for (int i = 0; i < 8; ++i) {
+        const float a = float(i) * IM_PI / 4, x = std::cos(a), y = std::sin(a);
+        dl->AddLine(at(x * 0.52f, y * 0.52f), at(x * 0.78f, y * 0.78f), col, line * 1.5f);
+      }
+      break;
+  }
+}
+
+}  // namespace
+
+// The Figures place: the stone portal with the Skylander played last (or the chosen game's own) coming out of it, cut to the
+// circle. False without a picture.
+bool LauncherUi::DrawFiguresPlace(ImDrawList* dl, ImVec2 c, float r) {
+  if (last_played_checked_ < 0 || ImGui::GetTime() > last_played_checked_ + 10.0) {
+    last_played_checked_ = ImGui::GetTime();
+    last_played_ = LastPlayedPicture();
+  }
+  std::filesystem::path file = last_played_;
+  if (file.empty() && size_t(selected_) < hero_pictures_.size()) file = hero_pictures_[size_t(selected_)];
+  const ImTextureID face = file.empty() ? ImTextureID{} : LoadTexture(file);
+  if (!face) return false;
+  DrawSkylanderOnPortal(dl, face, c, r);
+  return true;
+}
+
+int LauncherUi::DrawPlaces(float width, float top, float bottom, float u) {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImGuiIO& io = ImGui::GetIO();
+  const std::vector<Place> places = Places();
+  static const char* const kNames[][2] = {
+      {"Figuren", "Figures"},     {"Spielmodus", "Game modes"}, {"Zusammen spielen", "Play together"}, {"Erfolge", "Achievements"},
+      {"Spielst\xC3\xA4nde", "Saves"}, {"3DS-Spiele", "3DS games"},  {"Einstellungen", "Settings"}};
+  const float step = std::min(166 * u, (width - 96 * u) / float(places.size()));
+  const float r = std::min(25 * u, (bottom - top - 34 * u) * 0.5f);
+  const float x0 = width * 0.5f - step * float(places.size() - 1) * 0.5f;
+  int hit = -1;
+  for (size_t i = 0; i < places.size(); ++i) {
+    const ImVec2 c{x0 + step * float(i), top + r + 4 * u};
+    const ImVec2 a{c.x - step * 0.48f, top}, b{c.x + step * 0.48f, bottom};
+    const bool over = ImGui::IsMouseHoveringRect(a, b);
+    if (over && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
+      place_ = int(i);
+      top_focus_ = -1;
+    }
+    if (over && Pressed()) hit = int(i);
+    const bool on = place_ == int(i);
+    if (on) {
+      for (int k = 5; k > 0; --k) dl->AddCircleFilled(c, r + float(k) * 4 * u, Rgba(255, 210, 90, 16), 48);
+    }
+    const ImTextureID ring = LoadUiTexture(kUiStoneRing);
+    if (!ring) dl->AddCircleFilled(c, r + 5 * u, Rgba(10, 24, 66, 200), 48);
+    dl->AddCircleFilled(c, r, on ? Rgba(44, 92, 172) : Rgba(24, 44, 88), 48);
+    if (!ring) dl->AddCircle(c, r, on ? kGold : Rgba(95, 146, 216), 48, (on ? 3.2f : 2.4f) * u);
+    if (places[i] == Place::kFigures && DrawFiguresPlace(dl, c, r)) {
+      // the Skylander played last on the portal
+    } else if (const ImTextureID symbol = LoadUiTexture(kUiSymbolPlaces + int(places[i]))) {
+      const float half = r * (places[i] == Place::kModes ? 0.86f : 0.60f) * (on ? 1.06f : 1.0f);  // the medallion fills more
+      dl->AddImage(symbol, {c.x - half, c.y - half}, {c.x + half, c.y + half});
+    } else {
+      DrawPlaceSign(dl, int(places[i]), c, r * 0.66f, Rgba(233, 240, 255));
+    }
+    if (ring) {  // the cards' stone round it, gold on its inside when chosen (as the chosen card)
+      const float o = r * 1.2f;
+      dl->AddImage(ring, {c.x - o, c.y - o}, {c.x + o, c.y + o});
+      if (on) dl->AddCircle(c, r * 0.97f, kGold, 64, 2.4f * u);
+    }
+    const char* name = kNames[size_t(places[i])][german_ ? 0 : 1];
+    float size = 16 * u;
+    if (const float w = TextWidth(bold_, size, name); w > step - 8 * u) size *= (step - 8 * u) / w;
+    Text(dl, bold_, size, {c.x - TextWidth(bold_, size, name) * 0.5f, c.y + r + 9 * u}, on ? kGold : kWhite, name);
+  }
+  return hit;
+}
+
+void LauncherUi::SayCoopUpdate() {
+  if (!hub_update_) return;
+  hub_update_put_off_ = false;  // its question comes up once the co-op screen is closed
+  ShowToast((german_ ? "Neue Version von Core of Light: " : "New Core of Light version: ") + hub_update_->version +
+                (german_ ? ". Zum Zusammenspielen braucht ihr beide dieselbe."
+                         : ". To play together you both need the same one."),
+            12.0);
+}
+
+void LauncherUi::OpenCoop() {
+  if (!coop_available_) return;
+  // Both need the same version, and the check by itself is only every six hours: a host played on without the fix that was
+  // out for two hours (2026-12-22).
+  if (hub_update_) {
+    SayCoopUpdate();  // known already, and maybe put off
+  } else {
+    coop_check_ = true;
+    RequestUpdateCheck("Play together was opened");
+    if (!work_->checking.load()) coop_check_ = false;
+  }
+  coop_screen_.OpenTogether(selected_ < found_.size() ? GameBackground(selected_) : std::filesystem::path());
+}
+
+void LauncherUi::HostGame(size_t game) {
+  coop_host_pick_ = false;
+  if (game >= found_.size() || found_[game].exe.empty()) {
+    ShowToast(german_ ? "Dieses Spiel ist noch nicht eingerichtet (" + ButtonText("X", true, "D") + ": Disc einlesen)."
+                      : "This game isn't set up yet (" + ButtonText("X", false, "D") + ": add a disc).",
+              5.0);
+    return;
+  }
+  // What would stop the game's start comes now: asked once friends are in, it sent them all home (2026-12-21, a run
+  // with an update waiting).
+  if (!FilesFree(game)) return;
+  if (UpdateAvailable(game) && !install_process_ && game < update_put_off_.size() && !update_put_off_[game]) {
+    ask_update_ = int(game);
+    ask_update_to_host_ = true;
+    return;
+  }
+  if (!DiscReady(game)) return;
+  // Friends who can play: one, but Spyro's Adventure with its Third and Fourth player settings on (the game's own
+  // settings file, as read at the launcher's start or after its settings) takes two or three: players 3 and 4.
+  int friends = 1;
+  const auto& settings = found_[game].settings;
+  auto on = [&](const char* key) {
+    const auto it = settings.find(key);
+    return it != settings.end() && it->second == "true";
+  };
+  if (on("extra_players")) friends = on("extra_players_four") ? 3 : 2;
+  coop_screen_.Host(
+      game, found_[game].exe, GameBackground(game),
+      [this, game] {
+        // One found while the lobby was open (the check runs in the background) can wait.
+        if (game < update_put_off_.size()) update_put_off_[game] = true;
+        coop_game_args_ = coop_screen_.OwnCopyArgs();
+        coop_starting_ = true;
+        Start(game);  // the launcher's usual start: it says why when it can't
+        coop_starting_ = false;
+        coop_game_args_.clear();
+        if (!started_) coop_screen_.Message(error_);  // the start screen shows it, but the co-op one is in front
+        return started_ != nullptr;
+      },
+      friends, found_[game].own_copies->load(), [this, game] { return GameRuns(found_[game]); });
+}
+
 void LauncherUi::DrawUpdateAll(float width, float u) {
   size_t count = 0;
   for (size_t i = 0; i < found_.size(); ++i) {
@@ -3324,10 +3847,11 @@ void LauncherUi::DrawUpdateAll(float width, float u) {
   ImVec2 a{40 * u, 47 * u};
   if (a.x + w > plate_left - 12 * u) a = {40 * u, 176 * u};
   const ImVec2 b{a.x + w, a.y + h};
+  notice_y_ = std::max(notice_y_, b.y + 8 * u);  // messages below it
   const bool over = !update_total_ && io.MousePos.x >= a.x && io.MousePos.x < b.x && io.MousePos.y >= a.y &&
                     io.MousePos.y < b.y;
-  dl->AddRectFilled(a, b, over ? Rgba(70, 80, 150, 245) : Rgba(24, 30, 70, 235), h * 0.5f);
-  dl->AddRect(a, b, kGold, h * 0.5f, 0, 2.5f * u);
+  DrawBottomBar(dl, a, b, u * 0.6f);
+  if (over) dl->AddRectFilled({a.x + 14 * u, a.y + 9 * u}, {b.x - 14 * u, b.y - 11 * u}, Rgba(60, 130, 230, 90), 4 * u);
   float x = a.x + 18 * u;
   if (update_total_) {
     // A turning arc while it works.
@@ -3390,7 +3914,7 @@ void LauncherUi::ApplyGamesFolder(const std::filesystem::path& chosen) {
     hub_screen_.ShowMessage(line);
   } else {
     error_ = line;
-    error_until_ = ImGui::GetTime() + 8.0;
+    ShowNotice(found ? NoticeKind::kGood : NoticeKind::kInfo, 8.0);
   }
 }
 
@@ -3403,7 +3927,7 @@ void LauncherUi::ApplyDataFolder(const std::filesystem::path& picked) {
   std::string message;
   const std::string inside = GenericPathUtf8(from) + "/";
   if (to == from || std::filesystem::equivalent(to, from, ec)) {
-    message = german_ ? "Das ist schon der Spieldaten-Ordner" : "That is the data folder already";
+    message = german_ ? "Das ist schon der Ordner f\xC3\xBCr Spielst\xC3\xA4nde und Figuren" : "That is the data folder already";
   } else if (GenericPathUtf8(to).starts_with(inside)) {
     message = german_ ? "Der neue Ordner kann nicht im alten liegen" : "The new folder can't be inside the old one";
   } else {
@@ -3419,7 +3943,7 @@ void LauncherUi::ApplyDataFolder(const std::filesystem::path& picked) {
     hub_screen_.ShowMessage(message);
   } else {
     error_ = message;
-    error_until_ = ImGui::GetTime() + 8.0;
+    ShowNotice(NoticeKind::kBad, 8.0);
   }
 }
 
@@ -3493,7 +4017,7 @@ void LauncherUi::ApplyInstallRoot(const std::filesystem::path& chosen) {
     write_games_dir();
     hub_ = LoadHubSettings();
     ApplyHubSettings();
-    LoadProfiles(german_);
+    if (!GivenName(LoadProfiles(german_).front()).empty()) setup_.HasName();
     figures_ = CountFigures();
     CountAchievements();
   } else if (has_files(from)) {
@@ -3538,7 +4062,7 @@ void LauncherUi::TogglePortableData() {
              reinterpret_cast<const char*>(to.u8string().c_str()));
       if (!aside.empty()) {
         const std::string name = reinterpret_cast<const char*>(aside.filename().u8string().c_str());
-        ShowToast(german_ ? "Der Ordner von vorher hei\xC3\x9Ft jetzt " + name : "The folder from before is now called " + name, 8.0);
+        ShowToast(german_ ? "Der Ordner von vorher hei\xC3\x9Ft jetzt " + name : "The old folder is now called " + name, 8.0);
       }
       return;
     }
@@ -3553,7 +4077,7 @@ void LauncherUi::TogglePortableData() {
     hub_screen_.ShowMessage(message);
   } else {
     error_ = message;
-    error_until_ = ImGui::GetTime() + 8.0;
+    ShowNotice(NoticeKind::kBad, 8.0);
   }
 }
 
@@ -3589,7 +4113,7 @@ void LauncherUi::TakeDataMove() {
     message = (german_ ? "Verschieben fehlgeschlagen: " : "The move failed: ") + error;
   } else if (!told) {
     HubWarn("data folder: copied to " + to + ", but the pointer file couldn't be written");
-    message = german_ ? "Kopiert, aber die Spiele lie\xC3\x9F" "en sich nicht umstellen" : "Copied, but the games couldn't be told";
+    message = german_ ? "Kopiert, aber die Spiele lie\xC3\x9F" "en sich nicht umstellen" : "Copied, but the games couldn't be switched to the new folder";
   } else {
     if (DocumentsMoved()) SetSkylandersDirOverride(new_dir);
     HubLog("data folder: now " + to + (old_deleted ? " (the old one held only the settings and is gone)" : ""));
@@ -3617,7 +4141,7 @@ void LauncherUi::TakeDataMove() {
       old_data_.push_back({old_dir, new_dir});
       ask_old_data_ = true;
     }
-    message = (german_ ? "Spieldaten jetzt in " : "Game data now in ") + to;
+    message = (german_ ? "Spielst\xC3\xA4nde und Figuren jetzt in " : "Game data now in ") + to;
   }
   if (hub_screen_.is_open()) {
     std::string en, de;
@@ -3630,7 +4154,7 @@ void LauncherUi::TakeDataMove() {
     hub_screen_.ShowMessage(message);
   } else {
     error_ = message;
-    error_until_ = ImGui::GetTime() + 8.0;
+    ShowNotice(NoticeKind::kBad, 8.0);
   }
 }
 
@@ -3644,7 +4168,7 @@ bool LauncherUi::DrawDataMove(float width, float height) {
                    ImGuiWindowFlags_NoNav);
   ImDrawList* dl = ImGui::GetWindowDrawList();
   DrawBackdrop(dl, width, height, std::filesystem::path());
-  const char* title = german_ ? "Spieldaten werden verschoben ..." : "Moving the game data ...";
+  const char* title = german_ ? "Spielst\xC3\xA4nde und Figuren werden verschoben ..." : "Moving the game data ...";
   Text(dl, bold_, 36 * u, {(width - TextWidth(bold_, 36 * u, title)) * 0.5f, height * 0.40f}, kGold, title);
   const char* note = german_ ? "Spielst\xC3\xA4nde, Figuren, Profile und Einstellungen. Der alte Ordner bleibt, bis du ihn l\xC3\xB6schst."
                              : "Saves, figures, profiles and settings. The old folder stays until you delete it.";
@@ -3664,7 +4188,7 @@ bool LauncherUi::DrawDataMove(float width, float height) {
   return true;
 }
 
-// "Spieldaten umgezogen": the old folders whose every file is in the data folder now. A deletes
+// "Game data moved": the old folders whose every file is in the data folder now. A deletes
 // them (each checked again), B keeps them and isn't asked again (a moved data folder asks anyway).
 bool LauncherUi::DrawOldData(float width, float height) {
   const float u = UiScale(width, height);
@@ -3678,14 +4202,13 @@ bool LauncherUi::DrawOldData(float width, float height) {
   DrawBackdrop(dl, width, height, std::filesystem::path());
   const float bw = 820 * u, bh = 330 * u;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
-  const char* title = german_ ? "Spieldaten umgezogen" : "Game data moved";
+  DrawQuestionPanel(dl, width, height, a, b, u);
+  const char* title = german_ ? "Spielst\xC3\xA4nde und Figuren umgezogen" : "Game data moved";
   Text(dl, bold_, 32 * u, {(width - TextWidth(bold_, 32 * u, title)) * 0.5f, a.y + 28 * u}, kGold, title);
   const std::string where = reinterpret_cast<const char*>(SkylandersDir().u8string().c_str());
   const std::string line1 = (german_ ? "Spielst\xC3\xA4nde und Figuren aller Spiele liegen jetzt in " : "Every game's saves and figures are now in ") + where + ".";
   const std::string line2 = (german_ ? "Die alten Ordner sind noch da, alles darin ist am neuen Ort: "
-                                     : "The old folders are still there, everything in them is in the new place: ") +
+                                     : "The old folders are still there; everything in them is in the new place too: ") +
                             OldDataNames(old_data_, 4, german_ ? "Dokumente\\" : "Documents\\");
   Text(dl, regular_, 21 * u, {a.x + 40 * u, a.y + 84 * u}, kWhite, line1.c_str(), bw - 80 * u);
   Text(dl, regular_, 19 * u, {a.x + 40 * u, a.y + 150 * u}, kDim, line2.c_str(), bw - 80 * u);
@@ -3693,8 +4216,8 @@ bool LauncherUi::DrawOldData(float width, float height) {
   auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
     const ImVec2 p{x, b.y - 74 * u}, q{x + 300 * u, b.y - 22 * u};
     const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
-    dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
-    const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 24 * u, label) + HintGlyphWidth(bold_, 24 * u, pad) + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (300 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
     return over && Pressed();
   };
@@ -3757,7 +4280,7 @@ bool LauncherUi::BeginInstall(size_t game, bool update) {
   // An update goes into the folder the game is in (a copied one has no entry that would say so).
   const std::filesystem::path dir =
       update && game < found_.size() && !found_[game].exe.empty() ? found_[game].exe.parent_path() : std::filesystem::path();
-  if (!StartGameInstall(game, setups_[game], german_, &install_process_, update, dir)) {
+  if (!StartGameInstall(game, setups_[game], hub_.language, &install_process_, update, dir)) {
     install_process_ = nullptr;
     return false;
   }
@@ -3779,7 +4302,7 @@ void LauncherUi::UpdateDownload() {
     HubWarn("download: " + std::string(AllGames()[game].name_en) + (state == 3 ? ": the download failed" : ": its setup didn't start"));
     if (update_total_ && work_->update) update_failed_.push_back(name);
     error_ = name + (german_ ? ": Der Download ist fehlgeschlagen" : ": the download failed");
-    error_until_ = ImGui::GetTime() + 8.0;
+    ShowNotice(NoticeKind::kBad, 8.0);
   }
 }
 
@@ -3799,8 +4322,7 @@ bool LauncherUi::DrawHubUpdate(float width, float height) {
   DrawBackdrop(dl, width, height, std::filesystem::path());
   const float bw = 680 * u, bh = 280 * u;
   const ImVec2 a{(width - bw) * 0.5f, (height - bh) * 0.5f}, b{a.x + bw, a.y + bh};
-  dl->AddRectFilled(a, b, Rgba(16, 22, 60, 245), 24 * u);
-  dl->AddRect(a, b, kGold, 24 * u, 0, 3 * u);
+  DrawQuestionPanel(dl, width, height, a, b, u);
   const std::string title = "Core of Light " + release.version;
   Text(dl, bold_, 32 * u, {(width - TextWidth(bold_, 32 * u, title.c_str())) * 0.5f, a.y + 30 * u}, kGold, title.c_str());
   char line[200];
@@ -3830,7 +4352,7 @@ bool LauncherUi::DrawHubUpdate(float width, float height) {
               : "The launcher downloads it, then Android asks to install it. Games, saves and figures stay.";
 #else
       appimage_
-          ? (german_ ? "Diese AppImage aktualisiert sich nicht selbst: lade die neue Datei von der Release-Seite."
+          ? (german_ ? "Dieses AppImage aktualisiert sich nicht selbst: Lade die neue Datei von der Release-Seite."
                      : "This AppImage doesn't update itself: download the new file from the release page.")
           : archive_update
           ? (german_ ? "Core of Light l\xC3\xA4" "dt sie, tauscht seine Dateien aus und startet neu. Spiele und Spielst\xC3\xA4nde bleiben."
@@ -3857,8 +4379,9 @@ bool LauncherUi::DrawHubUpdate(float width, float height) {
         why = german_ ? "Das neue Core of Light lie\xC3\x9F sich nicht starten; starte es bitte selbst."
                       : "Couldn't start the new launcher; please start it yourself.";
       }
+      HubWarn("updates: Core of Light not updated: " + why);
       error_ = why;
-      error_until_ = ImGui::GetTime() + 8.0;
+      ShowNotice(NoticeKind::kBad, 8.0);
       hub_update_put_off_ = true;
     } else if (state == 2) {
       work_->download = 0;
@@ -3891,12 +4414,12 @@ bool LauncherUi::DrawHubUpdate(float width, float height) {
         return false;  // the launcher quits; the setup replaces it and starts the new one
       }
       error_ = german_ ? "Das Update lie\xC3\x9F sich nicht starten" : "Could not start the update";
-      error_until_ = ImGui::GetTime() + 8.0;
+      ShowNotice(NoticeKind::kBad, 8.0);
       hub_update_put_off_ = true;
     } else if (state == 3) {
       work_->download = 0;
       error_ = german_ ? "Der Download des Updates ist fehlgeschlagen" : "The update's download failed";
-      error_until_ = ImGui::GetTime() + 8.0;
+      ShowNotice(NoticeKind::kBad, 8.0);
       hub_update_put_off_ = true;
     }
     return true;
@@ -3905,8 +4428,8 @@ bool LauncherUi::DrawHubUpdate(float width, float height) {
   auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
     const ImVec2 p{x, a.y + 180 * u}, q{x + 260 * u, a.y + 232 * u};
     const bool over = io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
-    dl->AddRectFilled(p, q, over ? Rgba(70, 80, 150, 245) : Rgba(30, 40, 90, 240), 16 * u);
-    const float w = TextWidth(bold_, 24 * u, label) + 2 * 0.62f * 24 * u + 24 * u * 0.4f;
+    DrawPanelButton(dl, p, q, over);
+    const float w = TextWidth(bold_, 24 * u, label) + HintGlyphWidth(bold_, 24 * u, pad) + 24 * u * 0.4f;
     ButtonHint(dl, bold_, 24 * u, {p.x + (260 * u - w) * 0.5f, p.y + 12 * u}, pad, col, label);
     return over && Pressed();
   };
@@ -3956,15 +4479,23 @@ bool LauncherUi::DrawScreens(float width, float height) {
         // The Wii U game for the Wii U figures (wiiu_figures.h); the note at the bottom right shows how far it is.
         folder_browser_.SetForData(false);
         const bool sc = wiiu == 1;
-        if (!IsWuaFile(chosen) && !WiiuFigures::LooksLikeWiiuGame(chosen)) {
+        if (IsWiiuDiscImage(chosen)) {
+          // A disc image (SuperChargersRecomp #23: a .wux picked, and only "no archives folder" said).
+          ShowToast(german_ ? "Das ist ein Wii-U-Disc-Abbild (.wux/.wud), das der Import nicht lesen kann. Mach daraus "
+                              "in Cemu eine .wua (Titelverwaltung) oder w\xC3\xA4hle das entpackte Spiel."
+                            : "That's a Wii U disc image (.wux/.wud), which the import can't read. Make a .wua of it "
+                              "in Cemu (Title Manager), or pick the extracted game.",
+                    12.0);
+        } else if (!IsWuaFile(chosen) && !WiiuFigures::LooksLikeWiiuGame(chosen)) {
           ShowToast(german_ ? "Dort ist kein entpacktes Wii-U-Spiel (kein Ordner archives) und keine .wua."
                             : "That isn't an extracted Wii U game (no archives folder) or a .wua.",
                     10.0);
         } else if ((sc ? SuperChargersReady() : ImaginatorsReady()) && !wiiu_figures_.running() &&
-                   !language_import_.running()) {
+                   !language_import_.running() && !UnpackingUpdate()) {
           const Found& f = found_[sc ? SuperChargersIndex() : ImaginatorsIndex()];
           wiiu_figures_.Start(sc ? WiiuFigures::Game::kSuperChargers : WiiuFigures::Game::kImaginators, chosen, f.rom,
                               f.exe.parent_path(), german_);
+          pictures_again_ = sc ? SuperChargersIndex() : ImaginatorsIndex();
         }
       } else if (folder_browser_.for_figures()) {
         // The Imaginators exe checks the files (figure_import.h); the toast says what came in.
@@ -3993,6 +4524,8 @@ bool LauncherUi::DrawScreens(float width, float height) {
         // Imaginators' PS3 disc: its languages (TakeLanguageDisc), not a disc to unpack.
         if (browse_for_language_ || IsImaginatorsPs3Disc(chosen)) {
           TakeLanguageDisc(chosen);
+        } else if (PackedUpdateTitle(chosen)) {
+          TakeUpdatePackage(chosen, 0);
         } else {
           setup_.AddDisc(chosen);
           RememberDiscDir(chosen);
@@ -4000,9 +4533,10 @@ bool LauncherUi::DrawScreens(float width, float height) {
       }
       return true;
     }
-    setup_.Draw(width, height, {&found_, &setups_, install_process_ != nullptr || Downloading(), &import_});
+    setup_.Draw(width, height, {&found_, &setups_, InstallPending(), &import_});
     // It says what comes next; the launcher's own install and disc import do it.
-    const SetupScreen::Job job = setup_.TakeJob();
+    // Its disc waits while a packed update is unpacked: the job stays there until it is taken.
+    const SetupScreen::Job job = title_update_.running() ? SetupScreen::Job{} : setup_.TakeJob();
     if (job.kind == SetupScreen::Job::Kind::kInstall && !install_process_ && job.game < setups_.size()) {
       BeginInstall(job.game, false);
     } else if (job.kind == SetupScreen::Job::Kind::kImport && !import_.running()) {
@@ -4049,6 +4583,18 @@ bool LauncherUi::DrawScreens(float width, float height) {
       ApplyHubSettings();
       LoadProfiles(german_);
     }
+    if (const std::string name = setup_.TakeName(); !name.empty()) {
+      Profile main = LoadProfiles(german_).front();
+      main.name = name;
+      const bool saved = SaveProfile(main);
+      LoadProfiles(german_);
+      if (saved) {
+        WriteGameSetting(HubSettingsFile(), "Hub", "ask_name", "bool", "false");
+      } else {
+        HubWarn("first start: the profile's name could not be saved, asked again next time");
+        ShowToast(german_ ? "Der Name lie\xC3\x9F sich nicht speichern" : "The name could not be saved", 8.0);
+      }
+    }
     if (setup_.TakeFinished()) {
       hub_.setup_done = true;
       WriteGameSetting(HubSettingsFile(), "Hub", "setup_done", "bool", "true");
@@ -4059,9 +4605,10 @@ bool LauncherUi::DrawScreens(float width, float height) {
   if (ask_export_game_) return DrawExportGame(width, height);
   if (driver_picker_ && !browser_.is_open()) return DrawDriverPicker(width, height);
   if (ask_one_game_import_) return DrawOneGameImportQuestion(width, height);
+  if (ask_import_figures_) return DrawImportFiguresQuestion(width, height);
   if (!ask_reimport_.empty()) return DrawReimportQuestion(width, height);
   if (confirm_quit_) return DrawQuitConfirm(width, height);
-  if (wiiu_remove_) return DrawWiiuRemove(width, height);
+  if (wiiu_remove_ || update_remove_) return DrawTakeOut(width, height);
   if (ask_update_ >= 0) return DrawUpdateConfirm(width, height);
   if (crash_code_ != 0) return DrawCrashReport(width, height);
   if (browser_.is_open()) {
@@ -4095,11 +4642,13 @@ bool LauncherUi::DrawScreens(float width, float height) {
         } else if (!data_transfer_.settings_differ().empty()) {
           ask_import_settings_ = true;
         } else {
-          data_transfer_.StartImport(false);
+          StartDataImport(false);
         }
+      } else if (browser_.for_update() || PackedUpdateTitle(chosen)) {
+        TakeUpdatePackage(chosen, browser_.for_update());
       } else if (browse_for_language_ || IsImaginatorsPs3Disc(chosen)) {
         TakeLanguageDisc(chosen);
-      } else if (!import_.running()) {
+      } else if (!import_.running() && !UnpackingUpdate()) {
         RememberDiscDir(chosen);
         import_.Start(chosen, found_, german_, repair_disc_);
       }
@@ -4107,6 +4656,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
     // Closed (chosen or not): the next time it is for discs again.
     if (!browser_.is_open()) {
       browser_.SetForBackup(false);
+      browser_.SetForUpdate(0);
       repair_disc_ = false;
     }
     return true;
@@ -4116,16 +4666,64 @@ bool LauncherUi::DrawScreens(float width, float height) {
     if (profiles_screen_.TakeChanged()) {
       // Another profile: its figures and pictures.
       figures_ = CountFigures();
+      run_kind_ = ActiveRunKind(found_);
       CountAchievements();
       hero_checked_ = -100.0;
     }
     return true;
   }
   if (saves_screen_.is_open()) {
+    const GameFontScope font{int(saves_screen_.game())};
+    saves_screen_.set_running_game(running_key_.empty() ? -1 : int(running_game_));
     saves_screen_.Draw(width, height);
     return true;
   }
+  // The guest's add-on, once connected: main.cpp waits for it as for a game (hidden, so the friend's controller reaches
+  // the guest window only); taken also with the co-op screen closed (B keeps a running connection).
+  coop_screen_.DropLeaving();
+  // Joining may turn out to be a session of two own copies: then this PC's SuperChargers starts, not the guest window.
+  const size_t superchargers = SuperChargersIndex();
+  const bool own_copy = superchargers < found_.size() && !found_[superchargers].exe.empty();
+  if (coop_screen_.is_open()) {
+    coop_screen_.SetGuestOwnCopies(own_copy && found_[superchargers].disc.load() == DiscState::kMatches &&
+                                   found_[superchargers].own_copies->load());
+  }
+  if (own_copy && coop_screen_.TakeGuestGame()) {
+    if (superchargers < update_put_off_.size()) update_put_off_[superchargers] = true;
+    coop_game_args_ = coop_screen_.OwnCopyArgs();
+    coop_starting_ = true;
+    Start(superchargers);
+    coop_starting_ = false;
+    coop_game_args_.clear();
+    coop_screen_.GuestGameStarted(started_ != nullptr, error_);
+  }
+  if (void* p = coop_screen_.TakeStartedProcess()) {
+    started_ = p;
+    coop_process_ = true;
+    music_.Stop();
+  }
+  // Play together > Host: the cards pick the game (coop_host_pick_).
+  if (coop_screen_.TakeHostPick()) {
+    coop_host_pick_ = true;
+    top_focus_ = -1;
+  }
+  if (coop_screen_.is_open()) {
+    coop_screen_.SetAnimations(hub_.animations);
+    coop_screen_.SetShowMe(hub_.coop_show_me);
+    coop_screen_.SetMbit(hub_.coop_mbit);
+    coop_screen_.Draw(width, height);
+    if (coop_screen_.mbit() != hub_.coop_mbit) {
+      hub_.coop_mbit = coop_screen_.mbit();
+      WriteGameSetting(HubSettingsFile(), "Hub", "coop_mbit", "int", std::to_string(hub_.coop_mbit));
+    }
+    if (coop_screen_.show_me() != hub_.coop_show_me) {
+      hub_.coop_show_me = coop_screen_.show_me();
+      WriteGameSetting(HubSettingsFile(), "Hub", "coop_show_me", "bool", hub_.coop_show_me ? "true" : "false");
+    }
+    return true;
+  }
   if (achievements_screen_.is_open()) {
+    const GameFontScope font{int(achievements_screen_.game())};
     achievements_screen_.Draw(width, height);
     return true;
   }
@@ -4136,8 +4734,22 @@ bool LauncherUi::DrawScreens(float width, float height) {
     if (void* p = ds3_screen_.TakeStartedProcess()) {
       started_ = p;
       ds3_process_ = true;
+      ds3_key_ = ds3_screen_.StartedKey();
+      running_profile_ = ActiveProfile();
+      running_since_ = MonotonicMs();
       music_.Stop();  // the chosen card's title music would go on behind the game
     }
+    return true;
+  }
+  if (first_screen_.is_open()) {
+    const GameFontScope font{int(first_screen_.game())};
+    first_screen_.Draw(width, height);
+    if (size_t game = 0; first_screen_.TakePlay(game)) Start(game);
+    return true;
+  }
+  if (modes_screen_.is_open()) {
+    modes_screen_.Draw(width, height);
+    if (modes_screen_.TakeChanged()) run_kind_ = ActiveRunKind(found_);
     return true;
   }
   if (figures_screen_.is_open()) {
@@ -4147,7 +4759,6 @@ bool LauncherUi::DrawScreens(float width, float height) {
   }
   if (hub_screen_.is_open()) {
     hub_screen_.Draw(width, height);
-    if (language_label_pending_) language_label_pending_ = !LanguageLabel();
     // A changed vibration strength buzzes that player's pad (XInput slot 1 / 2) at once (#35).
     for (int p = 0; p < 2; ++p) {
       const std::string v = hub_screen_.EditedValue(p == 0 ? "pad_rumble_p1" : "pad_rumble_p2");
@@ -4155,6 +4766,8 @@ bool LauncherUi::DrawScreens(float width, float height) {
       rumble_seen_[p] = v;
     }
     // Saved settings apply at once (the language with the next frame).
+    NotSaved not_saved;
+    not_saved.own = hub_screen_.TakeSaveFailed();
     if (const auto saved = hub_screen_.TakeSaved(); !saved.empty()) {
       hub_ = LoadHubSettings();
       ApplyHubSettings();
@@ -4164,15 +4777,8 @@ bool LauncherUi::DrawScreens(float width, float height) {
       for (const char* cvar : {"pad_rumble_p1", "pad_rumble_p2"}) {
         auto it = saved.find(cvar);
         if (it == saved.end()) continue;
-        for (Found& f : found_) {
-          if (f.exe.empty()) continue;
-          const std::filesystem::path toml = f.exe.parent_path() / (UserDataName(f.exe) + ".toml");
-          if (WriteGameSetting(toml, "Input", cvar, "int", it->second)) {
-            f.settings[cvar] = it->second;
-          } else {
-            HubWarn("controller page: could not write " + std::string(cvar) + " into " +
-                   std::string(reinterpret_cast<const char*>(toml.u8string().c_str())));
-          }
+        for (size_t i = 0; i < found_.size(); ++i) {
+          if (!found_[i].exe.empty()) WriteIntoGame(i, "Input", cvar, "int", it->second, not_saved);
         }
       }
       // The keyboard page's keys (#156) go into every set-up game's settings file the same way, where
@@ -4180,18 +4786,12 @@ bool LauncherUi::DrawScreens(float width, float height) {
       for (const KeyBinding& k : KeyBindings()) {
         auto it = saved.find(k.cvar);
         if (it == saved.end() || it->second.empty()) continue;
-        for (Found& f : found_) {
-          if (f.exe.empty()) continue;
-          const std::filesystem::path toml = f.exe.parent_path() / (UserDataName(f.exe) + ".toml");
-          if (WriteGameSetting(toml, kKeyBindingCategory, k.cvar, "string", it->second)) {
-            f.settings[k.cvar] = it->second;  // as ReadIni gives it: without the quotes
-          } else {
-            HubWarn("keyboard page: could not write " + std::string(k.cvar) + " into " +
-                    std::string(reinterpret_cast<const char*>(toml.u8string().c_str())));
-          }
+        for (size_t i = 0; i < found_.size(); ++i) {
+          if (!found_[i].exe.empty()) WriteIntoGame(i, kKeyBindingCategory, k.cvar, "string", it->second, not_saved);
         }
         HubLog("keyboard page: " + std::string(k.cvar) + " = " + it->second + " for every game");
       }
+      SaveSharedGraphics(saved, not_saved);
     }
     // "Problem melden": the report on the desktop, shown in Explorer.
     const std::string action = hub_screen_.TakeAction();
@@ -4207,16 +4807,6 @@ bool LauncherUi::DrawScreens(float width, float height) {
       folder_browser_.Open(SkylandersDir().parent_path());
     }
     if (action == "portable_data" && !data_move_.running()) TogglePortableData();
-    if (action == "import_im_figures" && !figure_import_.running()) {
-      folder_for_data_ = false;
-      folder_for_root_ = false;
-      folder_browser_.SetForData(false);
-      folder_browser_.SetForFigures(true);
-      folder_browser_.Open();
-    }
-    if (action == "im_language") AskLanguage({});  // the language first, then the PS3 disc
-    if (action == "sc_language") AskLanguage({}, true);  // the language first, then the other 360 disc
-    if (action == "sc_wiiu" || action == "im_wiiu") AskWiiu(action == "sc_wiiu");  // the Wii U game, or take out
     if (action == "check_updates") StartUpdateCheck(true);
     if (action == "graphics_driver") OpenDriverPicker();
     if (action == "lossless_dll") {
@@ -4263,7 +4853,9 @@ bool LauncherUi::DrawScreens(float width, float height) {
   }
   if (ask_remove_ >= 0) return DrawRemoveQuestion(width, height);
   if (settings_.is_open()) {
+    const GameFontScope font{int(settings_game_)};
     settings_.Draw(width, height);
+    if (language_label_pending_) language_label_pending_ = !LanguageLabel();
     // What was saved shows on the card at once.
     // The loader kept the values from before the save: the next look at the settings reads them
     // again, or the screen showed the old ones and the change seemed lost (#19; the owner too:
@@ -4274,10 +4866,22 @@ bool LauncherUi::DrawScreens(float width, float height) {
       saved = true;
     }
     if (saved && settings_game_ < loaders_.size()) loaders_[settings_game_] = SettingsLoader();
-    // "Shader-Cache leeren" (game_settings.cpp): the game's shaders in the data folder, and in its old
+    // "Grafik-Cache leeren" (game_settings.cpp): the game's shaders in the data folder, and in its old
     // folder in Documents for a game from before the move; it builds them again on its next start.
     const std::string game_action = settings_.TakeAction();
-    // "Spieldateien pr\xC3\xBC" "fen" (game_files.h, #41): all there, or what isn't and the offer
+    // The launcher's rows about this game (hub_settings.h OneGameRows).
+    if (game_action == "import_im_figures" && !figure_import_.running()) {
+      folder_for_data_ = false;
+      folder_browser_.SetForData(false);
+      folder_browser_.SetForFigures(true);
+      folder_browser_.Open();
+    }
+    if (game_action == "im_language") AskLanguage({});  // the language first, then the PS3 disc
+    if (game_action == "sc_language") AskLanguage({}, true);  // the language first, then the other 360 disc
+    if (game_action == "sc_wiiu" || game_action == "im_wiiu") AskWiiu(game_action == "sc_wiiu");  // the Wii U game, or take out
+    if (game_action == "import_sc_update") AskUpdate(1);  // the package, or take out
+    if (game_action == "import_im_update") AskUpdate(2);
+    // "Check game files" (game_files.h, #41): all there, or what isn't and the offer
     // to set the disc up again.
     if (game_action == "check_game_files" && settings_game_ < found_.size()) {
       const Found& f = found_[settings_game_];
@@ -4305,7 +4909,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
         if (!check.changed.empty()) {
           what += (what.empty() ? "" : ", ") +
                   count(check.changed.size(), "%zu Datei ist nicht vollst\xC3\xA4ndig",
-                        "%zu Dateien sind nicht vollst\xC3\xA4ndig", "%zu file isn't whole", "%zu files aren't whole");
+                        "%zu Dateien sind nicht vollst\xC3\xA4ndig", "%zu file isn't complete", "%zu files aren't complete");
         }
         ask_reimport_ = what + ": " + names;
       }
@@ -4347,19 +4951,36 @@ bool LauncherUi::DrawScreens(float width, float height) {
       }
     }
 #endif
+    // "Try the plain picture" (game_settings.cpp): the usual start, once with the console's picture.
+    if (game_action == "plain_picture" && settings_game_ < found_.size()) {
+      if (GameRuns(found_[settings_game_])) {
+        settings_.ShowMessage(german_ ? "Das Spiel l\xC3\xA4uft schon: Beende es zuerst"
+                                      : "The game is already running: close it first");
+      } else {
+        // An update can wait: the wrong picture is in this version.
+        if (settings_game_ < update_put_off_.size()) update_put_off_[settings_game_] = true;
+        error_.clear();
+        once_args_ = {"--plain_picture=true"};
+        Start(settings_game_);
+        once_args_.clear();
+        if (!started_ && !error_.empty()) settings_.ShowMessage(error_, NoticeKind::kBad);
+      }
+    }
     if (game_action == "reset_shader_cache" && settings_game_ < found_.size()) {
       const std::filesystem::path exe = found_[settings_game_].exe;
       std::error_code ec;
       uintmax_t removed = 0;
-      for (const std::filesystem::path& dir : {SkylandersDir() / GameFolderName(exe) / "cache" / "shaders",
+      const std::filesystem::path folder = SkylandersDir() / GameFolderName(exe);
+      for (const std::filesystem::path& dir : {folder / "cache" / "shaders",
+                                               (std::filesystem::path(folder) += " Update") / "cache" / "shaders",
                                                DocumentsDir() / UserDataName(exe) / "cache" / "shaders"}) {
         const uintmax_t n = std::filesystem::remove_all(dir, ec);
         if (!ec && n != static_cast<uintmax_t>(-1)) removed += n;
       }
       HubLog("shader cache: " + UserDataName(exe) + ", " + std::to_string(removed) + " entries deleted");
-      settings_.ShowMessage(removed ? (german_ ? "Shader-Cache geleert: der n\xC3\xA4" "chste Start baut ihn neu"
-                                               : "Shader cache emptied: the next start builds it again")
-                                    : (german_ ? "Der Shader-Cache ist schon leer" : "The shader cache is empty already"));
+      settings_.ShowMessage(removed ? (german_ ? "Grafik-Cache geleert: Der n\xC3\xA4" "chste Start baut ihn neu"
+                                               : "Graphics cache cleared: the next start builds it again")
+                                    : (german_ ? "Der Grafik-Cache ist schon leer" : "The graphics cache is empty already"));
     }
     return true;
   }
@@ -4380,6 +5001,9 @@ bool LauncherUi::DrawScreens(float width, float height) {
   // and the controllers when the window is narrow): the Skylanders logo from Spyro's Adventure's disc
   // with our banner, or the lettering drawn from shapes without it.
   const bool profile_clicked = DrawProfileBadge(width, u);
+  // The messages' place: the top left corner, as wide as the title leaves it, at least enough for a few words a line.
+  notice_y_ = 26 * u;
+  notice_most_ = std::max(300 * u, TitlePlateCenter(bold_, width, badge_left_, u) - TitlePlateHalf(bold_, u) - 48 * u);
   DrawUpdateAll(width, u);  // "Alle aktualisieren", while there are updates
   const float title_cx = TitlePlateCenter(bold_, width, badge_left_, u);
   if (!DrawTitleLogo(dl, bold_, background_art_.empty() ? std::filesystem::path() : background_art_[0], title_cx, u)) {
@@ -4393,11 +5017,14 @@ bool LauncherUi::DrawScreens(float width, float height) {
   const float gap = 22 * u;
   const float area_w = width - 96 * u;
   float card_w = std::min((area_w - gap * (per_row - 1)) / per_row, 300 * u);
-  float card_h = two_rows ? card_w * 1.25f : card_w * 1.9f;
+  float card_h = two_rows ? card_w * 1.25f : card_w * 1.65f;  // (tsapZ: 1.9; wider here, so the games' logos are larger)
   // On a window wider than 16:9 (ultrawide) or a tall one the width alone would make the cards
   // taller than the room between the title plate and the bar at the bottom; there the height
   // decides, the cards keep their shape. Each card's badge reaches below it (the gap in between).
-  const float area_top = 222 * u, area_bottom = height - 142 * u;
+  // Under them the places, but for picking the game to host.
+  // (tsapZ: 122 and 180; the games come first here, the logo and the places are smaller.)
+  const float places_h = coop_host_pick_ ? 0.0f : 100 * u;
+  const float area_top = 158 * u, area_bottom = height - 136 * u - places_h;
   const float row_gap = two_rows ? gap + 26 * u : 0.0f;
   const float room_h = (area_bottom - area_top - row_gap) / (two_rows ? 2.0f : 1.0f);
   if (room_h > 0 && card_h > room_h) {
@@ -4417,14 +5044,39 @@ bool LauncherUi::DrawScreens(float width, float height) {
   // B or down goes back to the cards.
   const bool any_pad = AnyControllerConnected();
   const bool on_top = top_focus_ >= 0;
-  if (on_top) {
+  const std::vector<Place> places = coop_host_pick_ ? std::vector<Place>() : Places();
+  place_ = std::min(place_, int(places.size()) - 1);
+  const bool on_places = place_ >= 0;
+  if (on_places) {
+    const int count = int(places.size());
     if (pressed(ImGuiKey_LeftArrow) || pressed(ImGuiKey_GamepadDpadLeft) || pressed(ImGuiKey_GamepadLStickLeft)) {
-      top_focus_ = 0;
+      place_ = (place_ + count - 1) % count;
     }
     if (pressed(ImGuiKey_RightArrow) || pressed(ImGuiKey_GamepadDpadRight) || pressed(ImGuiKey_GamepadLStickRight)) {
-      top_focus_ = 1;
+      place_ = (place_ + 1) % count;
     }
-    if (!any_pad) top_focus_ = 1;
+    if (up) {
+      place_ = -1;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_Space, false) ||
+               ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+      OpenPlace(places[size_t(place_)]);
+    }
+  } else if (on_top) {
+    // Left to right: the controllers (0, with one), the profile (1).
+    std::vector<int> order;
+    if (any_pad) order.push_back(0);
+    order.push_back(1);
+    size_t at = size_t(std::find(order.begin(), order.end(), top_focus_) - order.begin());
+    if (at >= order.size()) at = order.size() - 1;
+    if ((pressed(ImGuiKey_LeftArrow) || pressed(ImGuiKey_GamepadDpadLeft) || pressed(ImGuiKey_GamepadLStickLeft)) &&
+        at > 0) {
+      --at;
+    }
+    if ((pressed(ImGuiKey_RightArrow) || pressed(ImGuiKey_GamepadDpadRight) || pressed(ImGuiKey_GamepadLStickRight)) &&
+        at + 1 < order.size()) {
+      ++at;
+    }
+    top_focus_ = order[at];
     if (down) top_focus_ = -1;
     if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_Space, false) ||
         ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
@@ -4436,8 +5088,11 @@ bool LauncherUi::DrawScreens(float width, float height) {
     }
   } else if (up && (!two_rows || selected_ < per_row)) {
     top_focus_ = any_pad ? 0 : 1;
+  } else if (down && !places.empty()) {
+    // The place under the chosen card.
+    place_ = n > 1 ? int((selected_ * (places.size() - 1) + (n - 1) / 2) / (n - 1)) : 0;
   }
-  if (n && !on_top && top_focus_ < 0) {
+  if (n && !on_top && !on_places && top_focus_ < 0 && place_ < 0) {
     if (pressed(ImGuiKey_LeftArrow) || pressed(ImGuiKey_GamepadDpadLeft) || pressed(ImGuiKey_GamepadLStickLeft)) {
       selected_ = (selected_ + n - 1) % n;
     }
@@ -4455,7 +5110,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
                          io.MousePos.y < y + card_h;
     if (hovered && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
       selected_ = i;
-      top_focus_ = -1;
+      top_focus_ = place_ = -1;
     }
 #ifdef __ANDROID__
     // Touch: a tap chooses the card, a tap on the chosen one starts it (on lifting the finger), and holding a
@@ -4484,7 +5139,11 @@ bool LauncherUi::DrawScreens(float width, float height) {
     }
 #else
     if (hovered && Pressed()) {
-      if (selected_ == i) Start(i);
+      if (selected_ == i && coop_host_pick_) {
+        HostGame(i);
+      } else if (selected_ == i) {
+        Start(i);
+      }
       selected_ = i;
     }
 #endif
@@ -4496,22 +5155,29 @@ bool LauncherUi::DrawScreens(float width, float height) {
     // The chosen card looks chosen (lifted, framed, its button shown) only while the focus is on the
     // cards: with the top bar's controller or profile button focused, two things looked selected and
     // it wasn't clear what A presses (#59).
-    const bool card_focused = i == selected_ && top_focus_ < 0;
+    const bool card_focused = i == selected_ && top_focus_ < 0 && place_ < 0;
     const float target = card_focused ? 1.0f : 0.0f;
     lift_[i] = hub_.animations ? lift_[i] + (target - lift_[i]) * std::min(1.0f, io.DeltaTime * 12.0f) : target;
     DrawCard(i, x, y - lift_[i] * 12 * u, card_w, card_h, card_focused);
   }
-  if (!on_top && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_Space, false) ||
+  if (!places.empty()) {
+    if (const int hit = DrawPlaces(width, area_bottom + 14 * u, height - 124 * u, u); hit >= 0) OpenPlace(places[size_t(hit)]);
+  }
+  if (!on_top && !on_places && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_Space, false) ||
                   ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false))) {
-    Start(selected_);
+    if (coop_host_pick_) {
+      HostGame(selected_);
+    } else {
+      Start(selected_);
+    }
   }
   if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false) || ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
     OpenSettings(selected_);
   }
   // Start / F: the figure library (figures_ui.h).
   if (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false) || ImGui::IsKeyPressed(ImGuiKey_F, false)) {
-    figures_screen_.Configure(hub_.figures_only_mine, hub_.figures_marks, hub_.figures_progress);
-    figures_screen_.Open(FiguresDir());
+    figures_screen_.Configure(hub_.figures_only_mine, hub_.figures_marks, hub_.figures_progress, hub_.figures_edit);
+    figures_screen_.Open(FiguresDir(), &found_);
   }
   // LB / Q: the launcher's own settings (hub_settings.h); a click on a pad at the top: their
   // "Controller" page.
@@ -4528,12 +5194,16 @@ bool LauncherUi::DrawScreens(float width, float height) {
 #endif
   // RB / E: the chosen game's achievements (achievements_ui.h).
   if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false)) {
-    achievements_screen_.Open(selected_);
+    achievements_screen_.Open(selected_, &found_);
   }
   // RT / S: the chosen game's saves and their copies (saves_ui.h).
   if ((ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false) || ImGui::IsKeyPressed(ImGuiKey_S, false)) &&
       selected_ < found_.size() && !found_[selected_].exe.empty()) {
     saves_screen_.Open(selected_, found_[selected_].exe, GameBackground(selected_));
+  }
+  // L3 / C or its place: play together online (coop_ui.h), when the co-op add-on is installed.
+  if (!coop_host_pick_ && (ImGui::IsKeyPressed(ImGuiKey_GamepadL3, false) || ImGui::IsKeyPressed(ImGuiKey_C, false))) {
+    OpenCoop();
   }
   // Back / P: the profiles (profiles_ui.h).
   if (profile_clicked || ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false) || ImGui::IsKeyPressed(ImGuiKey_P, false)) {
@@ -4546,12 +5216,18 @@ bool LauncherUi::DrawScreens(float width, float height) {
     OpenDiscBrowser();  // ISO files and unpacked discs alike, with the pad (file_browser.h)
   }
   // O: the Windows dialog for a folder with an unpacked disc (dropping one on the window works too).
-  if (!import_.running() && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+  if (!import_.running() && ImGui::IsKeyPressed(ImGuiKey_O, false) && !UnpackingUpdate()) {
     std::filesystem::path folder;
     if (DiscImport::PickFolder(folder, german_)) import_.Start(folder, found_, german_);
   }
-  // No game ready yet (the first start): say how to set one up, with a button for the mouse.
-  {
+  // The disc being set up, or what came of it, and a message (a game that didn't start, an update): DrawNotice below.
+  const DiscImport::Phase phase = import_.phase();  // UpdateImport follows it
+  const bool import_shown =
+      import_.running() || (phase != DiscImport::Phase::kIdle && ImGui::GetTime() < import_shown_until_);
+  const bool error_shown = !error_.empty() && ImGui::GetTime() < error_until_;
+  // No game ready yet (the first start): say how to set one up, a click opens the browser too. In the messages' corner
+  // (the owner, 2026-12-23: as a bar between the title and the cards it lay on both).
+  if (!import_shown && !error_shown) {
     bool any_ready = false, checking = false;
     for (const Found& g : found_) {
       if (g.exe.empty()) continue;
@@ -4564,15 +5240,20 @@ bool LauncherUi::DrawScreens(float width, float height) {
     any_ready = true;
 #endif
     if (!any_ready && !checking && !import_.running()) {
-      const float bw = std::min(760 * u, width - 96 * u), bh = 64 * u;
-      const ImVec2 a{(width - bw) * 0.5f, y0 + rows_h + 18 * u}, b{a.x + bw, a.y + bh};
+      const char* title = german_ ? "Noch keine Disc eingelesen" : "No disc set up yet";
+      const char* what = german_ ? "ISO oder Ordner w\xC3\xA4hlen" : "Choose an ISO or a folder";
+      const float hs = 18 * u, text_x = 64 * u;
+      const float hint_w = HintGlyphWidth(bold_, hs, "X", "D") + hs * 0.4f + TextWidth(bold_, hs, what);
+      const float bw = text_x + std::max(TextWidth(bold_, 20 * u, title), hint_w) + 28 * u, bh = 94 * u;
+      const ImVec2 a{36 * u, notice_y_}, b{a.x + bw, a.y + bh};
       const bool over = io.MousePos.x >= a.x && io.MousePos.x < b.x && io.MousePos.y >= a.y && io.MousePos.y < b.y;
-      dl->AddRectFilled(a, b, over ? Rgba(70, 80, 150, 245) : Rgba(24, 30, 70, 240), 20 * u);
-      dl->AddRect(a, b, kGold, 20 * u, 0, 3 * u);
-      const char* line = german_ ? "Noch keine Disc eingelesen  \xC2\xB7  X: Disc einlesen (ISO oder Ordner)"
-                                 : "No disc set up yet  \xC2\xB7  X: add a disc (ISO or folder)";
-      Text(dl, bold_, 22 * u, {a.x + (bw - TextWidth(bold_, 22 * u, line)) * 0.5f, a.y + 19 * u}, kWhite, line);
+      DrawStonePanel(dl, a, b, 0.55f * u);
+      DrawNoticeSymbol(dl, NoticeKind::kInfo, {a.x + 38 * u, a.y + 31 * u}, 14 * u);
+      Text(dl, bold_, 20 * u, {a.x + text_x, a.y + 20 * u}, kGold, title);
+      Hint(dl, bold_, hs, {a.x + text_x, a.y + 51 * u}, "X", Rgba(50, 120, 220), what, "D");
+      if (over) dl->AddLine({a.x + text_x, a.y + 76 * u}, {a.x + text_x + hint_w, a.y + 76 * u}, kGold, 1.5f * u);
       if (over && Pressed()) OpenDiscBrowser();
+      notice_y_ = b.y + 4 * u;
     }
   }
   // The chosen game's settings are read ahead (the game takes a few seconds to name them).
@@ -4582,8 +5263,13 @@ bool LauncherUi::DrawScreens(float width, float height) {
   // B / Escape: quit (asks first), or while a disc is being set up, stop that: the first press
   // asks, a second one within a few seconds stops it (an 8 GB unpack is easy to start by mistake).
   bool back = ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
-  if (back && on_top) {  // from the top bar: back to the cards, not quit
-    top_focus_ = -1;
+  if (back && coop_host_pick_) {  // picking the game to host: back, not quit
+    coop_host_pick_ = false;
+    coop_screen_.OpenTogether(selected_ < found_.size() ? GameBackground(selected_) : std::filesystem::path());
+    back = false;
+  }
+  if (back && (on_top || on_places)) {  // from the top bar or the places: back to the cards, not quit
+    top_focus_ = place_ = -1;
     back = false;
   }
   const bool quit = back && !import_.running();
@@ -4630,7 +5316,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
   // While a game writes its pictures (UpdatePictureExport), a note above the bar's right end: the
   // game runs for it in the background, and should its window show for a moment, it isn't a pop-up
   // to close (a colleague did, 2026-10-23).
-  if (pictures_process_ && pictures_game_ < AllGames().size()) {
+  if (pictures_process_ && pictures_game_ < AllGames().size() && !import_shown && !error_shown) {
     const Game& game = AllGames()[pictures_game_];
     const std::string note =
         german_ ? std::string(game.name_de) + ": Bilder werden von der Disc gelesen. L\xC3\xA4uft im Hintergrund und endet von selbst."
@@ -4649,55 +5335,57 @@ bool LauncherUi::DrawScreens(float width, float height) {
     dl->PathStroke(kGold, 0, 2.5f * u);
     Text(dl, regular_, size, {x + 38 * u, y + 7 * u}, kWhite, note.c_str(), wrap);
   }
-  float hx = bar_l + 28 * u;
+  // In the middle, as on the other pages, by the row's width in the last frame.
+  static float hint_width = 0;
+  const float hint_left = std::max(bar_l + 28 * u, (bar_l + bar_r - hint_width) * 0.5f);
+  float hx = hint_left;
   // Smaller when it doesn't fit the bar (handheld mode, a narrow window).
   static HintRowFit hint_row;
   const float hs = hint_row.Size(22 * u);
   const float hy = bar_t + (bar_b - bar_t - hs * 1.05f) * 0.5f;
-  hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "Starten" : "Play");
-  hx = Hint(dl, bold_, hs, {hx, hy}, "Y", Rgba(220, 180, 40), german_ ? "Einstellungen" : "Settings", "Tab");
+  if (coop_host_pick_) {
+    // Play together > Host: only what picks the game, and a banner over the cards.
+    hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70), german_ ? "Gastgeber sein" : "Host this game");
+    hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
+    hint_row.End(hint_left, hx, hint_left + bar_r - bar_l - 56 * u);
+    const char* banner = german_ ? "W\xC3\xA4hle das Spiel, das bei dir l\xC3\xA4uft" : "Pick the game you host";
+    const float bs = 24 * u, bw = TextWidth(bold_, bs, banner) + 60 * u;
+    const ImVec2 ba{(width - bw) * 0.5f, 146 * u}, bb{ba.x + bw, ba.y + 44 * u};
+    dl->AddRectFilled(ba, bb, Rgba(24, 30, 70, 235), 22 * u);
+    dl->AddRect(ba, bb, kGold, 22 * u, 0, 2.0f * u);
+    Text(dl, bold_, bs, {ba.x + 30 * u, ba.y + (44 * u - bs) * 0.5f - 2 * u}, kGold, banner);
+  } else {
+  // The places have their own round buttons; their old keys (Start, RB, RT, R3, L3, LB) still work.
+  hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70),
+            place_ >= 0 || top_focus_ >= 0 ? (german_ ? "\xC3\x96" "ffnen" : "Open") : (german_ ? "Starten" : "Play"));
+  hx = Hint(dl, bold_, hs, {hx, hy}, "Y", Rgba(220, 180, 40), german_ ? "Spiel einstellen" : "Game settings", "Tab");
   hx = Hint(dl, bold_, hs, {hx, hy}, "X", Rgba(50, 120, 220), german_ ? "Disc einlesen" : "Add a disc", "D");
-  hx = Hint(dl, bold_, hs, {hx, hy}, "Start", Rgba(80, 90, 140), german_ ? "Figuren" : "Figures");
-  hx = Hint(dl, bold_, hs, {hx, hy}, "RB", Rgba(80, 90, 140), german_ ? "Erfolge" : "Achievements");
-  hx = Hint(dl, bold_, hs, {hx, hy}, "RT", Rgba(80, 90, 140), german_ ? "Spielst\xC3\xA4nde" : "Saves");
   hx = Hint(dl, bold_, hs, {hx, hy}, "Back", Rgba(80, 90, 140), german_ ? "Profile" : "Profiles", "P");
-#ifndef __ANDROID__
-  hx = Hint(dl, bold_, hs, {hx, hy}, "R3", Rgba(80, 90, 140), "3DS", "3");
-#endif
-  hx = Hint(dl, bold_, hs, {hx, hy}, "LB", Rgba(80, 90, 140), "Launcher");
   hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60),
             import_.running() ? (german_ ? "Einlesen abbrechen" : "Stop") : (german_ ? "Beenden" : "Quit"));
-  hint_row.End(bar_l + 28 * u, hx, bar_r - 28 * u);
-  // The disc being set up: what happens, and how far the unpacking is (above the bar).
-  const DiscImport::Phase phase = import_.phase();  // UpdateImport follows it
-  if (import_.running() || (phase != DiscImport::Phase::kIdle && ImGui::GetTime() < import_shown_until_)) {
-    const float bx = width * 0.5f, by = bar_t - 86 * u, bw = width * 0.5f - 48 * u;
-    std::string text = import_.message();
-    if (ImGui::GetTime() < cancel_import_until_) {
-      text = german_ ? "Noch einmal B: das Einlesen abbrechen (die Disc ist dann nicht eingerichtet)."
-                     : "B again: stop setting up the disc (it isn't set up then).";
-    }
-    const ImU32 col = phase == DiscImport::Phase::kFailed ? Rgba(240, 110, 110)
-                      : phase == DiscImport::Phase::kDone ? Rgba(110, 220, 110)
-                                                          : kWhite;
-    Text(dl, regular_, 19 * u, {bx, by - 4 * u}, col, text.c_str(), bw);
-    if (phase == DiscImport::Phase::kUnpacking) {
-      const float p = std::clamp(import_.progress(), 0.0f, 1.0f);
-      dl->AddRectFilled({bx, by + 46 * u}, {bx + bw, by + 60 * u}, Rgba(40, 50, 100), 7 * u);
-      dl->AddRectFilled({bx, by + 46 * u}, {bx + bw * p, by + 60 * u}, kGold, 7 * u);
-      char percent[16];
-      std::snprintf(percent, sizeof(percent), "%d %%", int(p * 100));
-      Text(dl, bold_, 18 * u, {bx + bw - TextWidth(bold_, 18 * u, percent), by + 64 * u}, kDim, percent);
-    }
+  hint_row.End(hint_left, hx, hint_left + bar_r - bar_l - 56 * u);
   }
-  // A message (a game that didn't start, a disc that isn't set up): above the hints, where the
-  // figure line is (the hints fill the row's width).
-  if (!error_.empty() && ImGui::GetTime() < error_until_) {
-    // Its bottom just above the bar, however many lines it wraps to (the bar is taller in
-    // handheld mode).
-    const float wrap = width - 96 * u;
-    const float th = regular_->CalcTextSizeA(20 * u, FLT_MAX, wrap, error_.c_str()).y;
-    Text(dl, regular_, 20 * u, {48 * u, bar_t - 12 * u - th}, Rgba(240, 110, 110), error_.c_str(), wrap);
+  hint_width = hx - hint_left - hs;  // without the gap behind the last one
+  // A message in the corner. progress: a bar under the text when 0..1.
+  auto notice = [&](const std::string& text, NoticeKind kind, float progress) {
+    if (text.empty()) return;  // an import that has only begun
+    notice_y_ = DrawNotice(dl, bold_, regular_, {36 * u, notice_y_}, false, notice_most_, u, kind, text, progress) + 4 * u;
+  };
+  // "B again" comes first: it waits for an answer.
+  const bool asking = import_.running() && ImGui::GetTime() < cancel_import_until_;
+  if (error_shown && !asking) {
+    notice(error_, error_kind_, -1.0f);
+  } else if (import_shown) {
+    std::string text = import_.message();
+    if (asking) {
+      text = german_ ? "Noch einmal B: das Einlesen abbrechen (die Disc ist dann nicht eingerichtet)."
+                     : "B again: stop setting up the disc (it won't be set up then).";
+    }
+    const NoticeKind kind = asking                                ? NoticeKind::kInfo
+                            : phase == DiscImport::Phase::kFailed ? NoticeKind::kBad
+                            : phase == DiscImport::Phase::kDone   ? NoticeKind::kGood
+                                                                  : NoticeKind::kBusy;
+    notice(text, kind, phase == DiscImport::Phase::kUnpacking ? std::clamp(import_.progress(), 0.0f, 1.0f) : -1.0f);
   }
   // A new platinum trophy: a banner at the top, fading in and out.
   if (platinum_new_ >= 0 && size_t(platinum_new_) < AllGames().size() && ImGui::GetTime() < platinum_until_) {

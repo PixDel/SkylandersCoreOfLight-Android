@@ -187,6 +187,24 @@ class Notes(unittest.TestCase):
         self.assertIn("SSARecomp-linux-amd64.tar.gz", notes)
         self.assertNotIn("SSARecomp-linux-arm64.tar.gz", notes)
 
+    def test_add_describes_the_released_files_and_the_new_ones(self):
+        # publish --add: a Windows release gets the Linux tarball; the notes name both.
+        new = sk.Assets([pathlib.Path("SSARecomp-linux-amd64.tar.gz")], {"linux"}, {"amd64"})
+        whole = release.assets_with_released({"SSARecompSetup-1.0.0.exe"}, new)
+        self.assertEqual(whole.platforms, {"windows", "linux"})
+        self.assertEqual(whole.arches, {"amd64"})
+        notes = release.footer("SSARecomp", "1.0.0", whole)
+        self.assertIn("SSARecompSetup-1.0.0.exe", notes)
+        self.assertIn("SSARecomp-linux-amd64.tar.gz", notes)
+
+    def test_add_reads_architectures_from_released_names(self):
+        # An arm64 tarball and an AppImage already on the release count for the notes' architecture list.
+        new = sk.Assets([], {"linux"}, set())
+        whole = release.assets_with_released(
+            {"CoreOfLight-linux-arm64.tar.gz", "CoreOfLight-1.0.0-x86_64.AppImage"}, new)
+        self.assertEqual(whole.arches, {"arm64", "amd64"})
+        self.assertEqual(whole.platforms, {"linux"})
+
 
 class LeakPatterns(unittest.TestCase):
     def test_paths_match_but_prose_does_not(self):
@@ -220,6 +238,40 @@ class Compilers(unittest.TestCase):
         self.assertIn("/usr/bin/clang++-20", flags[1])
 
 
+class BuildRetry(unittest.TestCase):
+    """run_build builds once more when codegen wrote a new source list during a build that then missed symbols."""
+
+    def build(self, writes_list, log_text):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            log = root / "build.log"
+            sources = root / "generated" / "default" / "sources.cmake"
+            touch(sources, mtime=1_000_000)  # from long ago
+            calls = []
+
+            def run(cmd, cwd, log, path_first):
+                calls.append(cmd)
+                if len(calls) > 1:
+                    return 0
+                if writes_list:
+                    touch(sources)  # now: written during this build
+                log.write_text(log_text, encoding="utf-8")
+                return 1
+
+            with mock.patch.object(release, "run", side_effect=run):
+                code = release.run_build("build", root, log, None, root / "out")
+            return code, len(calls)
+
+    def test_new_source_list_and_missing_symbols_build_again(self):
+        self.assertEqual(self.build(True, "lld-link: error: undefined symbol: PPCImageConfig\n"), (0, 2))
+
+    def test_old_source_list_is_a_real_failure(self):
+        self.assertEqual(self.build(False, "lld-link: error: undefined symbol: PPCImageConfig\n"), (1, 1))
+
+    def test_other_errors_are_not_retried(self):
+        self.assertEqual(self.build(True, "error: expected ';' after expression\n"), (1, 1))
+
+
 class DiscCheckArch(unittest.TestCase):
     def load(self):
         path = MAINT.parent / "tests" / "check_discs.py"
@@ -233,6 +285,108 @@ class DiscCheckArch(unittest.TestCase):
         with mock.patch.object(module.platform, "machine", return_value="riscv64"):
             with self.assertRaises(SystemExit):
                 module.host_arch()
+
+
+class UndeclaredSiblings(unittest.TestCase):
+    """CMakeLists.txt's other builds against skylanders.py SIBLINGS (2026-12-15, the title update reviews)."""
+
+    SIBS = {"ExampleRecomp": ["examplerecompiled_other", "examplerecompiled_update"]}
+    MAPS = {"examplerecompiled_update": "config/title_update_addresses.txt"}
+
+    def run_check(self, text, sibs=None, maps=None):
+        with mock.patch.object(sk, "SIBLINGS", self.SIBS if sibs is None else sibs), \
+                mock.patch.object(sk, "SIBLING_ADDRESS_MAPS", self.MAPS if maps is None else maps):
+            return release.undeclared_siblings("ExampleRecomp", text)
+
+    def test_listed_builds_pass(self):
+        text = ('SIBLINGS "examplerecompiled_other@82450000:ab12"\n'
+                'UPDATES "examplerecompiled_update@cd34@ef56"\n')
+        self.assertEqual(self.run_check(text), [])
+
+    def test_own_exe_is_left_out(self):
+        self.assertEqual(self.run_check('SIBLINGS "examplerecompiled@82450000:ab12"\n'), [])
+
+    def test_unlisted_update_build_is_a_problem(self):
+        problems = self.run_check('UPDATES "examplerecompiled_update@cd34@ef56"\n', sibs={"ExampleRecomp": []})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("examplerecompiled_update", problems[0])
+
+    def test_update_build_without_map_is_a_problem(self):
+        problems = self.run_check('UPDATES "examplerecompiled_update@cd34@ef56"\n', maps={})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("SIBLING_ADDRESS_MAPS", problems[0])
+
+
+class Yank(unittest.TestCase):
+    """`yank` against a pretended GitHub: the order of its steps, and that nothing is deleted before it is kept."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.work = pathlib.Path(self._tmp.name)
+        self.body = "- **A fix.**\n\nInstall text\n"
+        self.assets = {"ExampleSetup-1.0.0-beta.2.exe": b"setup", "Example-linux.tar.gz": b"linux"}
+        self.calls = []
+        self.cut_download = False
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def gh(self, *args):
+        import json
+        if self.body is None:
+            return 1, ""
+        return 0, json.dumps({"body": self.body, "assets": [{"name": n, "size": len(d)} for n, d in self.assets.items()]})
+
+    def run_cmd(self, cmd, **_):
+        what = cmd[2]
+        self.calls.append(what)
+        if what == "download":
+            for name, data in self.assets.items():
+                (pathlib.Path(cmd[cmd.index("-D") + 1]) / name).write_bytes(data[:2] if self.cut_download else data)
+        elif what == "edit":
+            self.body = pathlib.Path(cmd[cmd.index("-F") + 1]).read_text(encoding="utf-8")
+        elif what == "delete-asset":
+            del self.assets[cmd[4]]
+        elif what == "upload":
+            for f in cmd[4:cmd.index("-R")]:
+                self.assets[pathlib.Path(f).name] = pathlib.Path(f).read_bytes()
+        return 0
+
+    def yank(self, **kw):
+        a = types.SimpleNamespace(version="1.0.0-beta.2", repos=["SSARecomp"], why="Saves can get lost.", undo=False, dry_run=False)
+        a.__dict__.update(kw)
+        with mock.patch.object(release, "gh", self.gh), mock.patch.object(release, "run", self.run_cmd), \
+                mock.patch.object(sk, "WORK", self.work), mock.patch("builtins.print"):
+            release.cmd_yank(a)
+
+    def test_files_are_kept_then_removed_and_come_back(self):
+        before, files = self.body, dict(self.assets)
+        self.yank()
+        self.assertEqual(self.calls, ["download", "edit", "delete-asset", "delete-asset"])
+        self.assertEqual(self.assets, {})
+        self.assertTrue(self.body.startswith(release.YANK_MARK + "Saves can get lost."))
+        self.yank(undo=True)
+        self.assertEqual(self.assets, files)
+        self.assertEqual(self.body, before)
+
+    def test_a_cut_download_deletes_nothing(self):
+        self.cut_download = True
+        with self.assertRaises(SystemExit):
+            self.yank()
+        self.assertEqual(self.calls, ["download"])
+        self.assertEqual(len(self.assets), 2)
+
+    def test_dry_run_and_bad_calls_change_nothing(self):
+        self.yank(dry_run=True)
+        for bad in ({"why": " "}, {"repos": ["SSARecomp", "GiantsRecomp"]}, {"version": "latest"}):
+            with self.assertRaises(SystemExit):
+                self.yank(**bad)
+        self.assertEqual(self.calls, [])
+
+    def test_a_second_reason_replaces_the_first(self):
+        once = release.yanked_notes("Text\n", "One.")
+        self.assertEqual(release.yanked_notes(once, "Two."), release.YANK_MARK + "Two.\n\nText\n")
+        self.assertEqual(release.yanked_notes(once, None), "Text\n")
 
 
 if __name__ == "__main__":

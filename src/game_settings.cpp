@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "games.h"
+#include "hub_settings.h"
 #include "platform.h"
 #ifdef __ANDROID__
 #include <chrono>
@@ -200,6 +201,8 @@ bool HasText(const fs::path& file, std::string_view text) {
 std::shared_ptr<GameSettings> FromJson(const Json& root) {
   auto out = std::make_shared<GameSettings>();
   out->config_file = Utf8Path(root.Str("config_file"));
+  out->headings = true;
+  out->plain_picture = root.Bool("plain_picture");
   const Json* pages = root.Get("pages");
   if (!pages || out->config_file.empty()) return nullptr;
   for (const Json& p : pages->items) {
@@ -222,6 +225,9 @@ std::shared_ptr<GameSettings> FromJson(const Json& root) {
       // Games built before the schema named it: the keyboard's player means something only with
       // the keyboard on (a colleague's wish, 2026-10-23).
       if (g.enabled_by.empty() && g.cvar == "keyboard_player") g.enabled_by = "mnk_mode";
+      g.shown_by = s.Str("shown_by");
+      // Games built before the schema named it: what is greyed without "Show cheats" is a cheat, or about cheats.
+      if (g.shown_by.empty() && g.enabled_by == "show_cheats") g.shown_by = g.enabled_by;
       if (const Json* options = s.Get("options")) {
         for (const Json& o : options->items) g.options.push_back({o.Str("value"), o.Str("en"), o.Str("de")});
       }
@@ -240,6 +246,17 @@ std::shared_ptr<GameSettings> FromJson(const Json& root) {
     if (!page.settings.empty()) out->pages.push_back(std::move(page));
   }
   return out->pages.empty() ? nullptr : out;
+}
+
+// Only the launcher's own rows for one game (OneGameRows), when the game can't tell its settings (an older build,
+// a schema that didn't come in time): its imports stay reachable, as they were in the launcher's settings before
+// 2026-12-17. Nothing to save there (buttons only), so no config_file.
+std::shared_ptr<GameSettings> OwnRowsOnly(const std::string& key) {
+  GameSettingsPage own = OneGameRows(key);
+  if (own.settings.empty()) return nullptr;
+  auto out = std::make_shared<GameSettings>();
+  out->pages.push_back(std::move(own));
+  return out;
 }
 
 std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir, const std::string& key) {
@@ -276,9 +293,9 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   fs::remove(schema, ec);
   // A build from before --settings_schema would start the whole game instead: only an exe that
   // has the setting's name in it is asked.
-  if (!HasText(exe, "settings_schema")) return nullptr;
+  if (!HasText(exe, "settings_schema")) return OwnRowsOnly(key);
   void* process = SpawnProcess(exe, {"--settings_schema=" + PathUtf8(schema)}, workdir, true);
-  if (!process) return nullptr;
+  if (!process) return OwnRowsOnly(key);
   // It quits by itself once it has written the file; a game too old for --settings_schema would
   // start for real, so it is stopped after a while.
   if (IsProcessRunning(process, 30000)) {
@@ -289,10 +306,10 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
 #endif
   std::ifstream in(schema, std::ios::binary);
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  if (text.empty()) return nullptr;
+  if (text.empty()) return OwnRowsOnly(key);
   auto json = Parser(text).Parse();
   std::shared_ptr<GameSettings> out = json ? FromJson(*json) : nullptr;
-  if (!out) return nullptr;
+  if (!out) return OwnRowsOnly(key);
 #ifdef __ANDROID__
   out->config_file = config;  // the PC build's schema names its own file
   // The schema is written once and kept, its "value"s are those of that moment: the current ones are in the
@@ -309,35 +326,60 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
     }
   }
 #endif
-  // A button of the launcher's own at the end of the graphics page: the game's shader cache emptied
+  // A button of the launcher's own at the end of the graphics page: the game's shader cache ("Graphics cache") emptied
   // (the owner's wish, 2026-10-24, after a colleague saw a tinted picture following a graphics
   // change). LauncherUi deletes it; the game builds it again on its next start.
   GameSetting reset;
   reset.cvar = "reset_shader_cache";
-  reset.en = "Shader cache";
-  reset.de = "Shader-Cache";
-  reset.help_en = "Deletes the shaders this game has kept from earlier starts. The next start builds them "
-                  "again (it stutters a little at first). Worth a try when the picture shows errors after "
-                  "an update or a change of the graphics settings.";
-  reset.help_de = "L\xC3\xB6scht die Shader, die das Spiel von fr\xC3\xBCheren Starts aufbewahrt. Der n\xC3\xA4" "chste "
-                  "Start baut sie neu (am Anfang ruckelt es kurz). Einen Versuch wert, wenn das Bild nach "
-                  "einem Update oder einer ge\xC3\xA4nderten Grafikeinstellung Fehler zeigt.";
+  reset.en = "Graphics cache";
+  reset.de = "Grafik-Cache";
+  reset.help_en = "Worth a try when the picture shows errors after an update or after you changed a graphics "
+                  "setting.\n"
+                  "\n"
+                  "The game keeps finished parts of its graphics from earlier starts. This deletes them, and the "
+                  "next start makes them again: it stutters a little at first. Your saves stay.";
+  reset.help_de = "Einen Versuch wert, wenn das Bild nach einem Update oder einer ge\xC3\xA4nderten "
+                  "Grafikeinstellung Fehler zeigt.\n"
+                  "\n"
+                  "Das Spiel hebt fertige Teile seiner Grafik von fr\xC3\xBCheren Starts auf. Das hier l\xC3\xB6scht "
+                  "sie, und der n\xC3\xA4" "chste Start baut sie neu: Am Anfang ruckelt es kurz. Deine "
+                  "Spielst\xC3\xA4nde bleiben.";
   reset.type = "action";
-  reset.options = {{"", "Empty it", "Leeren"}};
+  reset.options = {{"", "Clear", "Leeren"}};
   auto page = std::find_if(out->pages.begin(), out->pages.end(),
                            [](const GameSettingsPage& p) { return p.en == "Graphics"; });
-  (page != out->pages.end() ? *page : out->pages.back()).settings.push_back(std::move(reset));
+  GameSettingsPage& graphics = page != out->pages.end() ? *page : out->pages.back();
+  graphics.settings.push_back(std::move(reset));
+  // One start with the console's picture, to find out where a wrong picture comes from (the owner, 2026-12-25). The game's
+  // own row for it (F4 > Game) is only there without the launcher.
+  if (out->plain_picture) {
+    GameSetting plain;
+    plain.cvar = "plain_picture";
+    plain.en = "Try the plain picture";
+    plain.de = "Schlichtes Bild testen";
+    plain.help_en = "For a picture that looks wrong. Starts the game once without everything that makes it look better than "
+                    "on the Xbox 360. Go back to the place and look: is it right now?\n"
+                    "\n"
+                    "Write that into your report, it tells me where to look. Your settings stay as they are, and the next "
+                    "start is as always.";
+    plain.help_de = "F\xC3\xBCr ein Bild, das falsch aussieht. Startet das Spiel einmal ohne alles, was es sch\xC3\xB6ner macht "
+                    "als auf der Xbox 360. Geh zur selben Stelle und schau: Stimmt das Bild jetzt?\n"
+                    "\n"
+                    "Schreib das in deinen Bericht, dann wei\xC3\x9F ich, wo ich suchen muss. Deine Einstellungen bleiben, wie "
+                    "sie sind, und der n\xC3\xA4" "chste Start ist wie immer.";
+    plain.type = "action";
+    plain.options = {{"", "Start", "Starten"}};
+    graphics.settings.push_back(std::move(plain));
+  }
   // And at the end of the first page: whether the game's disc is all there (game_files.h, #41).
   GameSetting check;
   check.cvar = "check_game_files";
   check.en = "Check game files";
   check.de = "Spieldateien pr\xC3\xBC" "fen";
-  check.help_en = "Checks that the game's disc files are all there and whole (names and sizes, against the "
-                  "list the launcher kept when the disc was set up). If something is missing, it says what "
-                  "and offers to take the disc again.";
-  check.help_de = "Pr\xC3\xBC" "ft, ob die Dateien der Disc alle da und vollst\xC3\xA4ndig sind (Namen und "
-                  "Gr\xC3\xB6\xC3\x9F" "en, mit der Liste, die Core of Light beim Einrichten der Disc angelegt hat). "
-                  "Fehlt etwas, sagt er was, und bietet an, die Disc noch einmal einzulesen.";
+  check.help_en = "Checks that all of the game's files from your disc are there and whole. If something is missing, "
+                  "you see what, and you can set up the disc again.";
+  check.help_de = "Pr\xC3\xBC" "ft, ob alle Dateien des Spiels von deiner Disc da und vollst\xC3\xA4ndig sind. Fehlt "
+                  "etwas, siehst du, was, und kannst die Disc noch einmal einlesen.";
   check.type = "action";
   check.options = {{"", "Check", "Pr\xC3\xBC" "fen"}};
   if (!out->pages.empty()) out->pages.front().settings.push_back(std::move(check));
@@ -371,35 +413,12 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   remove.options = {{"", "Remove", "Entfernen"}};
   if (!out->pages.empty()) out->pages.front().settings.push_back(std::move(remove));
 #endif
-  return out;
-}
-
-// Where a line's comment starts (a '#' outside a quoted string after the '='), or npos.
-size_t CommentStart(const std::string& line) {
-  const size_t eq = line.find('=');
-  if (eq == std::string::npos) return std::string::npos;
-  bool quoted = false;
-  for (size_t i = eq + 1; i < line.size(); ++i) {
-    if (line[i] == '\\' && quoted) {
-      ++i;
-    } else if (line[i] == '"') {
-      quoted = !quoted;
-    } else if (line[i] == '#' && !quoted) {
-      return i;
-    }
+  // The launcher's rows about this game alone (hub_settings.h; the owner, 2026-12-17: they were in the launcher's own settings).
+  if (GameSettingsPage own = OneGameRows(key); !own.settings.empty()) {
+    auto at = std::find_if(out->pages.begin(), out->pages.end(), [](const GameSettingsPage& p) { return p.en == "Game"; });
+    out->pages.insert(at == out->pages.end() ? at : at + 1, std::move(own));
   }
-  return std::string::npos;
-}
-
-// The setting a line assigns ("portal_mode" for `portal_mode = "usb"   # comment`), or empty.
-std::string KeyOf(const std::string& line) {
-  const size_t start = line.find_first_not_of(" \t");
-  if (start == std::string::npos || line[start] == '#' || line[start] == '[') return {};
-  const size_t eq = line.find('=', start);
-  if (eq == std::string::npos) return {};
-  std::string key = line.substr(start, eq - start);
-  key.erase(key.find_last_not_of(" \t") + 1);
-  return key;
+  return out;
 }
 
 }  // namespace
@@ -429,64 +448,6 @@ std::shared_ptr<GameSettings> SettingsLoader::settings() const {
   if (!shared_) return nullptr;
   std::lock_guard lock(shared_->mutex);
   return shared_->settings;
-}
-
-bool WriteGameSetting(const fs::path& file, const std::string& category, const std::string& name,
-                      const std::string& type, const std::string& value) {
-  std::string toml_value = value;
-  if (type == "string") {
-    toml_value = "\"";
-    for (const char c : value) {
-      if (c == '\\' || c == '"') toml_value += '\\';
-      toml_value += c;
-    }
-    toml_value += "\"";
-  }
-  std::vector<std::string> lines;
-  {
-    std::ifstream in(file, std::ios::binary);
-    std::string line;
-    while (std::getline(in, line)) lines.push_back(line);
-  }
-  const bool crlf = !lines.empty() && !lines[0].empty() && lines[0].back() == '\r';
-  for (std::string& line : lines) {
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-  }
-  const std::string entry = name + " = " + toml_value;
-  bool done = false;
-  for (std::string& line : lines) {
-    if (KeyOf(line) != name) continue;
-    // The comment after the value stays, in its column if the new value leaves room.
-    const size_t comment = CommentStart(line);
-    std::string replaced = entry;
-    if (comment != std::string::npos) {
-      replaced.append(comment > replaced.size() + 1 ? comment - replaced.size() : 2, ' ');
-      replaced += line.substr(comment);
-    }
-    line = replaced;
-    done = true;
-    break;
-  }
-  if (!done) {
-    const std::string quoted = "[\"" + category + "\"]", bare = "[" + category + "]";
-    for (size_t i = 0; i < lines.size() && !done; ++i) {
-      std::string header = lines[i];
-      header.erase(header.find_last_not_of(" \t") + 1);
-      if (header == quoted || header == bare) {
-        lines.insert(lines.begin() + ptrdiff_t(i) + 1, entry);
-        done = true;
-      }
-    }
-  }
-  if (!done) {
-    if (!lines.empty() && !lines.back().empty()) lines.emplace_back();
-    lines.push_back("[\"" + category + "\"]");
-    lines.push_back(entry);
-  }
-  std::ofstream out(file, std::ios::binary | std::ios::trunc);
-  if (!out) return false;
-  for (const std::string& line : lines) out << line << (crlf ? "\r\n" : "\n");
-  return bool(out);
 }
 
 }  // namespace coreoflight

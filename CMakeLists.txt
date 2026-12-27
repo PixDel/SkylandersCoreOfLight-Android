@@ -12,7 +12,7 @@ endif()
 
 # The launcher's version: the problem report names it, tools/package_installer.ps1 builds the
 # installer with it, and updates from GitHub Releases (#17) will compare against it.
-set(COREOFLIGHT_VERSION "0.6.0-beta.3")
+set(COREOFLIGHT_VERSION "0.9.0-beta.1")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -88,57 +88,122 @@ target_include_directories(coreoflight_zarchive PUBLIC ${ZARCHIVE_DIR}/include)
 target_compile_features(coreoflight_zarchive PUBLIC cxx_std_20)
 coreoflight_zstd_flags(coreoflight_zarchive)
 
+# platform.cpp with the games' own reading of the Linux locale (LC_ALL, LC_MESSAGES, LANG): its
+# IsGermanOsLocale uses it, so the launcher's "auto" shows the language a game's "auto" picks (#239).
+set(COREOFLIGHT_PLATFORM_SOURCES src/platform.cpp ${PORTAL_DIR}/src/portal/system_locale.cpp)
 set(COREOFLIGHT_SOURCES
   src/main.cpp
-  src/platform.cpp
+  ${COREOFLIGHT_PLATFORM_SOURCES}
   src/games.cpp
   src/disc_id.cpp
   src/disc_report.cpp
   src/game_settings.cpp
+  src/settings_file.cpp
   src/hub_settings.cpp
+  src/shared_graphics.cpp
   src/disc_import.cpp
   src/disc_search.cpp
   src/file_browser.cpp
   src/music.cpp
   src/figure_import.cpp
   src/figures_ui.cpp
+  src/figure_edit_ui.cpp
+  src/figure_edit_file.cpp
   src/textures.cpp
   src/xiso.cpp
   src/settings_ui.cpp
   src/key_names.cpp
   src/setup_ui.cpp
   src/launcher_ui.cpp
+  src/heading.cpp
+  src/game_font.cpp
+  src/game_font_files.cpp
+  src/game_font_later.cpp
+  src/launcher_style.cpp
   src/hints.cpp
   src/hub_log.cpp
   src/updates.cpp
+  src/version_order.cpp
   src/nxe_art.cpp
+  src/stfs.cpp
+  src/title_update_import.cpp
   src/profiles.cpp
   src/profiles_ui.cpp
+  src/name_entry.cpp
+  src/name_font.cpp
   src/achievements.cpp
   src/achievements_ui.cpp
+  src/soul_gems.cpp
+  src/ds3_banner.cpp
   src/ds3_games.cpp
+  src/ds3_settings.cpp
   src/ds3_ui.cpp
+  src/game_modes_ui.cpp
+  src/first_skylander_ui.cpp
   src/pe_imports.cpp
   src/problem_report.cpp
   src/saves.cpp
   src/saves_ui.cpp
+  src/coop_seats.cpp
+  src/coop_ui.cpp
   src/data_move.cpp
   src/data_transfer.cpp
   src/game_files.cpp
   src/handheld.cpp
   src/gpu_tier.cpp
+  src/gpu_names.cpp
   src/portable.cpp
   src/language_import.cpp
+  src/package_list.cpp
   src/zip_extract.cpp
   src/drivers.cpp
   src/touch_scroll.cpp
   src/wua_unpack.cpp
   src/wiiu_figures.cpp
+  src/wiiu_manifest.cpp
+  # The stone portal of the games' portal menu: Dear ImGui is all it needs.
+  ${PORTAL_DIR}/src/portal_rex/element_shape.cpp
+  ${PORTAL_DIR}/src/portal_rex/stone_portal.cpp
+  # The games' own report writes the same summary (problem_report.cpp).
+  ${PORTAL_DIR}/src/portal/problem_report_text.cpp
+  # The rules of the runs (game_modes_ui.cpp): the same files and words as the games.
+  ${PORTAL_DIR}/src/portal/run_logic.cpp
   ${IMGUI_DIR}/imgui.cpp
   ${IMGUI_DIR}/imgui_draw.cpp
   ${IMGUI_DIR}/imgui_tables.cpp
   ${IMGUI_DIR}/imgui_widgets.cpp
 )
+
+if(NOT WIN32)
+  # The same pictures inside the Linux program (and the Android app): every RCDATA line of the .rc as an .incbin with an entry in a table.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/coreoflight.rc)
+  file(STRINGS src/coreoflight.rc COREOFLIGHT_RC_PICTURES REGEX "^[0-9]+ RCDATA ")
+  set(ui_data "")
+  set(ui_names "")
+  set(ui_table "")
+  set(ui_files "")
+  foreach(line IN LISTS COREOFLIGHT_RC_PICTURES)
+    string(REGEX REPLACE "^([0-9]+) RCDATA .*$" "\\1" id "${line}")
+    string(REGEX REPLACE "^.*assets(.*)\"$" "assets\\1" file "${line}")
+    string(REGEX REPLACE "[\\]+" "/" file "${file}")
+    set(file "${CMAKE_CURRENT_SOURCE_DIR}/${file}")
+    list(APPEND ui_files "${file}")
+    string(APPEND ui_data "__asm__(\".section .rodata\\n.balign 16\\n.globl ui_picture_${id}\\n.hidden ui_picture_${id}\\nui_picture_${id}:\\n\"\n  \".incbin \\\"${file}\\\"\\n.globl ui_picture_${id}_end\\n.hidden ui_picture_${id}_end\\nui_picture_${id}_end:\\n.byte 0\\n.previous\\n\");\n")
+    string(APPEND ui_names "extern const unsigned char ui_picture_${id}[], ui_picture_${id}_end[];\n")
+    string(APPEND ui_table "    {${id}, ui_picture_${id}, ui_picture_${id}_end},\n")
+  endforeach()
+  file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ui_pictures.cpp CONTENT "// Made by CMakeLists.txt from src/coreoflight.rc.
+#include \"ui_pictures.h\"
+@ui_data@
+extern \"C\" {
+@ui_names@}
+namespace coreoflight {
+const UiPicture kUiPictures[] = {
+@ui_table@    {0, nullptr, nullptr}};
+}
+" @ONLY)
+  set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/ui_pictures.cpp PROPERTIES OBJECT_DEPENDS "${ui_files}")
+endif()
 
 if(ANDROID)
   coreoflight_android_target()
@@ -149,9 +214,13 @@ elseif(WIN32)
     ${IMGUI_DIR}/backends/imgui_impl_win32.cpp
     ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp
   )
+  # The pictures inside the exe: ninja doesn't see them through the .rc by itself.
+  file(GLOB_RECURSE COREOFLIGHT_UI_PICTURES CONFIGURE_DEPENDS assets/ui/*.png assets/ui/*.jpg)
+  set_source_files_properties(src/coreoflight.rc PROPERTIES OBJECT_DEPENDS "${COREOFLIGHT_UI_PICTURES}")
 else()
   add_executable(coreoflight
     ${COREOFLIGHT_SOURCES}
+    ${CMAKE_CURRENT_BINARY_DIR}/ui_pictures.cpp
     ${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
     ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
   )
@@ -220,6 +289,11 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME disc_id COMMAND coreoflight_disc_id_test)
   # Which DLLs a game's exe needs and which are gone (Core of Light #146): synthetic PE images.
+  add_executable(coreoflight_wiiu_manifest_test tests/wiiu_manifest_test.cpp src/wiiu_manifest.cpp)
+  target_include_directories(coreoflight_wiiu_manifest_test PRIVATE src)
+  target_compile_features(coreoflight_wiiu_manifest_test PRIVATE cxx_std_20)
+  add_test(NAME wiiu_manifest COMMAND coreoflight_wiiu_manifest_test)
+
   add_executable(coreoflight_pe_imports_test tests/pe_imports_test.cpp src/pe_imports.cpp)
   target_include_directories(coreoflight_pe_imports_test PRIVATE src)
   target_compile_features(coreoflight_pe_imports_test PRIVATE cxx_std_20)
@@ -230,15 +304,88 @@ if(BUILD_TESTING)
   target_compile_features(coreoflight_private_words_test PRIVATE cxx_std_20)
   add_test(NAME private_words COMMAND coreoflight_private_words_test)
   # What a game's exit code means: a Linux signal's name (#135: 0x87, a bus error).
+  # What of the co-op add-on's lines goes into a report (coop_report.h): numbers, nothing about who played.
+  add_executable(coreoflight_coop_report_test tests/coop_report_test.cpp)
+  target_include_directories(coreoflight_coop_report_test PRIVATE src)
+  target_compile_features(coreoflight_coop_report_test PRIVATE cxx_std_20)
+  add_test(NAME coop_report COMMAND coreoflight_coop_report_test)
+  # Why two players' PCs don't find each other (coop_reason.h), from the add-on's NET lines.
+  add_executable(coreoflight_coop_reason_test tests/coop_reason_test.cpp)
+  target_include_directories(coreoflight_coop_reason_test PRIVATE src)
+  target_compile_features(coreoflight_coop_reason_test PRIVATE cxx_std_20)
+  add_test(NAME coop_reason COMMAND coreoflight_coop_reason_test)
+
   add_executable(coreoflight_exit_code_text_test tests/exit_code_text_test.cpp)
   target_include_directories(coreoflight_exit_code_text_test PRIVATE src)
   target_compile_features(coreoflight_exit_code_text_test PRIVATE cxx_std_20)
   add_test(NAME exit_code_text COMMAND coreoflight_exit_code_text_test)
+  # The games' package list (package_list.h, ImaginatorsRecomp #19): a hand-made list read, written back, grown;
+  # real lists can be given as arguments.
+  add_executable(coreoflight_version_order_test tests/version_order_test.cpp src/version_order.cpp)
+  target_include_directories(coreoflight_version_order_test PRIVATE src)
+  target_compile_features(coreoflight_version_order_test PRIVATE cxx_std_20)
+  add_test(NAME version_order COMMAND coreoflight_version_order_test)
+  # The groups the figure library marks in one go (mark_groups.h, #297), over the portal library's whole catalog.
+  add_executable(coreoflight_mark_groups_test tests/mark_groups_test.cpp)
+  target_include_directories(coreoflight_mark_groups_test PRIVATE src)
+  target_link_libraries(coreoflight_mark_groups_test PRIVATE skylanders_portal_figures)
+  target_compile_features(coreoflight_mark_groups_test PRIVATE cxx_std_20)
+  add_test(NAME mark_groups COMMAND coreoflight_mark_groups_test)
+
+  # A figure file changed on the library's Edit page (figure_edit_file.h): its backup, the way back, what is refused.
+  # Made-up figures in a folder of the test's own.
+  add_executable(coreoflight_figure_edit_test tests/figure_edit_file_test.cpp src/figure_edit_file.cpp
+                 ${COREOFLIGHT_PLATFORM_SOURCES})
+  target_include_directories(coreoflight_figure_edit_test PRIVATE src)
+  target_compile_features(coreoflight_figure_edit_test PRIVATE cxx_std_20)
+  if(WIN32)
+    target_link_libraries(coreoflight_figure_edit_test PRIVATE skylanders_portal_figures bcrypt)
+  else()
+    target_link_libraries(coreoflight_figure_edit_test PRIVATE skylanders_portal_figures LibArchive::LibArchive OpenSSL::Crypto
+                          Threads::Threads)
+  endif()
+  add_test(NAME figure_edit COMMAND coreoflight_figure_edit_test)
+
+  # Which game's font a page of the launcher has (game_font.h): Dear ImGui without a window and made-up fonts; pairs of a
+  # game key and a disc folder can be given as more arguments.
+  add_executable(coreoflight_game_font_test tests/game_font_test.cpp src/game_font.cpp src/game_font_files.cpp
+                 src/game_font_later.cpp ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp
+                 ${IMGUI_DIR}/imgui_widgets.cpp)
+  target_include_directories(coreoflight_game_font_test PRIVATE src ${IMGUI_DIR})
+  target_link_libraries(coreoflight_game_font_test PRIVATE skylanders_alchemy)
+  target_compile_features(coreoflight_game_font_test PRIVATE cxx_std_20)
+  add_test(NAME game_font COMMAND coreoflight_game_font_test ${CMAKE_CURRENT_SOURCE_DIR}/fonts)
+
+  # The system's fonts behind the launcher's (name_font.h): Dear ImGui without a window; damaged and missing fonts.
+  add_executable(coreoflight_name_font_test tests/name_font_test.cpp src/name_font.cpp ${IMGUI_DIR}/imgui.cpp
+                 ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp)
+  target_include_directories(coreoflight_name_font_test PRIVATE src ${IMGUI_DIR})
+  target_compile_features(coreoflight_name_font_test PRIVATE cxx_std_20)
+  add_test(NAME name_font COMMAND coreoflight_name_font_test ${CMAKE_CURRENT_SOURCE_DIR}/fonts)
+
+  add_executable(coreoflight_ds3_setup_error_test tests/ds3_setup_error_test.cpp)
+  target_include_directories(coreoflight_ds3_setup_error_test PRIVATE src)
+  target_compile_features(coreoflight_ds3_setup_error_test PRIVATE cxx_std_20)
+  add_test(NAME ds3_setup_error COMMAND coreoflight_ds3_setup_error_test)
+  add_executable(coreoflight_package_list_test tests/package_list_test.cpp src/package_list.cpp)
+  target_include_directories(coreoflight_package_list_test PRIVATE src)
+  target_compile_features(coreoflight_package_list_test PRIVATE cxx_std_20)
+  add_test(NAME package_list COMMAND coreoflight_package_list_test)
   # Which Linux graphics card is the games' one: an NVIDIA card over a Ryzen's graphics (#163).
   add_executable(coreoflight_gpu_card_pick_test tests/gpu_card_pick_test.cpp)
   target_include_directories(coreoflight_gpu_card_pick_test PRIVATE src)
   target_compile_features(coreoflight_gpu_card_pick_test PRIVATE cxx_std_20)
   add_test(NAME gpu_card_pick COMMAND coreoflight_gpu_card_pick_test)
+  # Which graphics cards get 1x in a new game, and which the smaller picture as well: names from players' logs.
+  add_executable(coreoflight_gpu_names_test tests/gpu_names_test.cpp src/gpu_names.cpp)
+  target_include_directories(coreoflight_gpu_names_test PRIVATE src)
+  target_compile_features(coreoflight_gpu_names_test PRIVATE cxx_std_20)
+  add_test(NAME gpu_names COMMAND coreoflight_gpu_names_test)
+  # The preset a game's settings are now (game_settings.h PresetNow).
+  add_executable(coreoflight_preset_now_test tests/preset_now_test.cpp)
+  target_include_directories(coreoflight_preset_now_test PRIVATE src)
+  target_compile_features(coreoflight_preset_now_test PRIVATE cxx_std_20)
+  add_test(NAME preset_now COMMAND coreoflight_preset_now_test)
   # Which cached release assets belong to this build's platform and architecture (#134).
   add_executable(coreoflight_asset_platform_test tests/asset_platform_test.cpp)
   target_include_directories(coreoflight_asset_platform_test PRIVATE src)
@@ -247,16 +394,38 @@ if(BUILD_TESTING)
   add_test(NAME asset_platform COMMAND coreoflight_asset_platform_test)
   # The update extractor's containment (platform.cpp ExtractArchive): synthetic tarballs only.
   if(NOT WIN32)
-    add_executable(coreoflight_archive_extract_test tests/archive_extract_test.cpp src/platform.cpp)
-    target_include_directories(coreoflight_archive_extract_test PRIVATE src)
+    add_executable(coreoflight_archive_extract_test tests/archive_extract_test.cpp ${COREOFLIGHT_PLATFORM_SOURCES})
+    target_include_directories(coreoflight_archive_extract_test PRIVATE src ${PORTAL_DIR}/src)
     target_compile_features(coreoflight_archive_extract_test PRIVATE cxx_std_20)
     target_link_libraries(coreoflight_archive_extract_test PRIVATE LibArchive::LibArchive OpenSSL::Crypto Threads::Threads)
     add_test(NAME archive_extract COMMAND coreoflight_archive_extract_test)
   endif()
+  # Saves and their copies (saves.cpp) after a crash in the middle of saving (#255): folders the test makes itself.
+  add_executable(coreoflight_saves_test tests/saves_test.cpp src/saves.cpp ${COREOFLIGHT_PLATFORM_SOURCES})
+  target_include_directories(coreoflight_saves_test PRIVATE src ${PORTAL_DIR}/src)
+  target_compile_features(coreoflight_saves_test PRIVATE cxx_std_20)
+  if(WIN32)
+    target_link_libraries(coreoflight_saves_test PRIVATE bcrypt)
+  else()
+    target_link_libraries(coreoflight_saves_test PRIVATE LibArchive::LibArchive OpenSSL::Crypto Threads::Threads)
+  endif()
+  add_test(NAME saves COMMAND coreoflight_saves_test)
+  # One game's saves out and in (data_transfer.cpp #161), Imaginators' photos with them: folders the test makes itself.
+  add_executable(coreoflight_data_transfer_test tests/data_transfer_test.cpp src/data_transfer.cpp src/saves.cpp
+                 ${COREOFLIGHT_PLATFORM_SOURCES})
+  target_include_directories(coreoflight_data_transfer_test PRIVATE src ${PORTAL_DIR}/src)
+  target_link_libraries(coreoflight_data_transfer_test PRIVATE skylanders_portal_figures)
+  target_compile_features(coreoflight_data_transfer_test PRIVATE cxx_std_20)
+  if(WIN32)
+    target_link_libraries(coreoflight_data_transfer_test PRIVATE bcrypt)
+  else()
+    target_link_libraries(coreoflight_data_transfer_test PRIVATE LibArchive::LibArchive OpenSSL::Crypto Threads::Threads)
+  endif()
+  add_test(NAME data_transfer COMMAND coreoflight_data_transfer_test)
   # The portable update's ZIP reader (portable.cpp ReadZipFiles): synthetic ZIPs only.
-  add_executable(coreoflight_portable_zip_test tests/portable_package_test.cpp src/portable.cpp src/platform.cpp
-                 src/hub_log.cpp)
-  target_include_directories(coreoflight_portable_zip_test PRIVATE src)
+  add_executable(coreoflight_portable_zip_test tests/portable_package_test.cpp src/portable.cpp
+                 ${COREOFLIGHT_PLATFORM_SOURCES} src/hub_log.cpp)
+  target_include_directories(coreoflight_portable_zip_test PRIVATE src ${PORTAL_DIR}/src)
   target_compile_features(coreoflight_portable_zip_test PRIVATE cxx_std_20)
   target_compile_definitions(coreoflight_portable_zip_test PRIVATE COREOFLIGHT_LINUX_ARCH="${COREOFLIGHT_LINUX_ARCH}")
   if(WIN32)
@@ -272,9 +441,9 @@ if(BUILD_TESTING)
               ${COREOFLIGHT_ZSTD_ENCODER})
   target_link_libraries(coreoflight_zarchive_writer PUBLIC coreoflight_zarchive)
   coreoflight_zstd_flags(coreoflight_zarchive_writer)
-  add_executable(coreoflight_wua_unpack_test tests/wua_unpack_test.cpp src/wua_unpack.cpp src/platform.cpp
-                 src/hub_log.cpp)
-  target_include_directories(coreoflight_wua_unpack_test PRIVATE src)
+  add_executable(coreoflight_wua_unpack_test tests/wua_unpack_test.cpp src/wua_unpack.cpp
+                 ${COREOFLIGHT_PLATFORM_SOURCES} src/hub_log.cpp)
+  target_include_directories(coreoflight_wua_unpack_test PRIVATE src ${PORTAL_DIR}/src)
   target_compile_definitions(coreoflight_wua_unpack_test PRIVATE COREOFLIGHT_LINUX_ARCH="${COREOFLIGHT_LINUX_ARCH}")
   target_link_libraries(coreoflight_wua_unpack_test PRIVATE coreoflight_zarchive_writer)
   if(WIN32)
@@ -283,6 +452,37 @@ if(BUILD_TESTING)
     target_link_libraries(coreoflight_wua_unpack_test PRIVATE LibArchive::LibArchive OpenSSL::Crypto Threads::Threads)
   endif()
   add_test(NAME wua_unpack COMMAND coreoflight_wua_unpack_test)
+  # The packed title updates (stfs.cpp, title_update_import.cpp): packages the test makes itself.
+  add_executable(coreoflight_title_update_test tests/title_update_import_test.cpp src/title_update_import.cpp src/stfs.cpp
+                 src/xiso.cpp ${COREOFLIGHT_PLATFORM_SOURCES} src/hub_log.cpp)
+  target_include_directories(coreoflight_title_update_test PRIVATE src ${PORTAL_DIR}/src)
+  target_compile_features(coreoflight_title_update_test PRIVATE cxx_std_20)
+  target_compile_definitions(coreoflight_title_update_test PRIVATE COREOFLIGHT_LINUX_ARCH="${COREOFLIGHT_LINUX_ARCH}")
+  if(WIN32)
+    target_link_libraries(coreoflight_title_update_test PRIVATE bcrypt)
+  else()
+    target_link_libraries(coreoflight_title_update_test PRIVATE LibArchive::LibArchive OpenSSL::Crypto Threads::Threads)
+  endif()
+  add_test(NAME title_update COMMAND coreoflight_title_update_test)
+  # The game language a new game setup gets from the launcher (setup_language.h, #239).
+  add_executable(coreoflight_setup_language_test tests/setup_language_test.cpp)
+  target_include_directories(coreoflight_setup_language_test PRIVATE src)
+  add_test(NAME setup_language COMMAND coreoflight_setup_language_test)
+  # The graphics settings of all games at once (shared_graphics.h): which games take a value, no files and no window.
+  add_executable(coreoflight_shared_graphics_test tests/shared_graphics_test.cpp src/shared_graphics.cpp)
+  target_include_directories(coreoflight_shared_graphics_test PRIVATE src)
+  target_compile_features(coreoflight_shared_graphics_test PRIVATE cxx_std_20)
+  add_test(NAME shared_graphics COMMAND coreoflight_shared_graphics_test)
+  # One setting into a settings file, the rest of it as it was (settings_file.h): files the test makes itself.
+  add_executable(coreoflight_settings_file_test tests/settings_file_test.cpp src/settings_file.cpp)
+  target_include_directories(coreoflight_settings_file_test PRIVATE src)
+  target_compile_features(coreoflight_settings_file_test PRIVATE cxx_std_20)
+  add_test(NAME settings_file COMMAND coreoflight_settings_file_test)
+  # Small rules about profiles (profile_rules.h, header only), no window.
+  add_executable(coreoflight_profile_rules_test tests/profile_rules_test.cpp)
+  target_include_directories(coreoflight_profile_rules_test PRIVATE src)
+  target_compile_features(coreoflight_profile_rules_test PRIVATE cxx_std_20)
+  add_test(NAME profile_rules COMMAND coreoflight_profile_rules_test)
   # The Linux game install/update transaction (games.cpp, game_install.h): synthetic packages in a
   # scratch folder, no game or user data.
   if(NOT WIN32)

@@ -49,8 +49,6 @@ std::vector<std::string> SuperChargersInstallLanguages(const std::filesystem::pa
 std::vector<std::string> ImaginatorsInstallLanguages(const std::filesystem::path& rom);
 // The install's language whose place an import into `rom` took ("es"), empty if none (or Imaginators').
 std::string ImportedPlace(const std::filesystem::path& rom);
-// Whether the file is a PS3 disc image of any game (its volume is "PS3VOLUME").
-bool IsPs3Disc(const std::filesystem::path& iso);
 
 // The language imported into Imaginators' disc folder (`rom`): "en", "de", "?" for an import
 // without a note (the Python tool's, or one that didn't finish), empty when the disc is as it came.
@@ -61,6 +59,14 @@ std::string ImportedLanguage(const std::filesystem::path& rom);
 // archive couldn't be written (the game running).
 int PointWiiuTextAtImport(const std::filesystem::path& rom);
 bool UndoWiiuText(const std::filesystem::path& rom);
+// The title update's own package list (ImaginatorsRecomp #19, package_list.h): while the Wii U figures are in `rom`,
+// update\archives\update.pak beside it gets the entries of rom's list it lacks, else the update's game leaves the Wii U
+// characters' files unloaded and refuses their figures; without the Wii U figures it is put back. Run after the Wii U
+// figures go in or out and before SuperChargers or Imaginators starts (an update set up later). The entries added (0:
+// nothing to do), -1 when an archive couldn't be read or written (the game running). UndoWiiuUpdateList puts the
+// update's own list back (before the Wii U figures are converted again); false when it couldn't be written.
+int SyncWiiuUpdateList(const std::filesystem::path& rom);
+bool UndoWiiuUpdateList(const std::filesystem::path& rom);
 
 class LanguageImport {
  public:

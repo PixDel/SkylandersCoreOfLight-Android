@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <iterator>
 #include <fstream>
 #include <optional>
@@ -19,6 +20,7 @@
 #include "portal/data_folder.h"
 #include "portal/figure_catalog.h"
 #include "portal/figure_file.h"
+#include "portal/one_copy.h"
 #ifndef _WIN32
 #include "game_install.h"
 #endif
@@ -26,6 +28,7 @@
 #include "handheld.h"
 #include "hub_log.h"  // WineVersion
 #include "platform.h"
+#include "setup_language.h"
 #include "profiles.h"
 #ifdef __ANDROID__
 #include "android/android_jni.h"
@@ -143,6 +146,15 @@ std::unordered_map<std::string, std::string> ReadIni(const fs::path& path) {
   return out;
 }
 
+bool AnySharesProgress(const std::vector<fs::path>& exes) {
+  return std::any_of(exes.begin(), exes.end(), [](const fs::path& exe) {
+    if (exe.empty()) return false;
+    const auto settings = ReadIni(exe.parent_path() / (UserDataName(exe) + ".toml"));
+    const auto it = settings.find("portal_shared_progress");
+    return it != settings.end() && (it->second == "true" || it->second == "1");
+  });
+}
+
 namespace {
 fs::path g_documents_dir;  // --documents=<folder>
 }  // namespace
@@ -217,6 +229,18 @@ void FindRom(const fs::path& exe, fs::path& workdir, fs::path& rom) {
   workdir = exe.parent_path();
   rom = workdir / "rom";
 }
+
+}  // namespace
+
+bool HasTitleUpdate(const fs::path& exe) {
+  if (!exe.has_parent_path()) return false;
+  if (!IsFile(exe.parent_path() / ((fs::path(exe.stem()) += "_update") += exe.extension()))) return false;
+  fs::path workdir, rom;
+  FindRom(exe, workdir, rom);
+  return IsFile(workdir / "update" / "default.xexp");
+}
+
+namespace {
 
 // Where the game's installer put it: InstallLocation of its uninstall entry (per user, else for
 // everyone), wherever that is (a library folder, a folder chosen in the setup).
@@ -306,6 +330,10 @@ fs::path FindExe(const Game& game, const fs::path& launcher_dir,
   if (portable) {
     if (fs::path p = InstalledByEntry(game); !p.empty()) return p;
   }
+  // A test run on stand-in data (--documents with --offline): only the games folder, as in InstalledByEntry.
+  // The installs folder (the known LocalAppData folder: a test's scratch LOCALAPPDATA doesn't move it) and the
+  // developer layout below hold real games; on 2026-12-14 a co-op host test started the PC's installed Trap Team.
+  if (DocumentsMoved() && Offline()) return {};
   const fs::path installed = DefaultGamesRoot() / PathFromUtf8(game.app_name) / game.exe;
   if (IsFile(installed)) return installed;
   for (const fs::path& p : {launcher_dir / game.exe, launcher_dir / game.repo / game.exe,
@@ -322,6 +350,27 @@ fs::path FindExe(const Game& game, const fs::path& launcher_dir,
     if (dir == dir.parent_path()) break;
   }
   return {};
+}
+
+// Whether "Each on their own copy" is there at all: the host's choice, and a guest telling the host that it can do it.
+// Off, it isn't released yet: the option in SuperChargers' exe alone would offer it to everybody who has that version.
+constexpr bool kOwnCopiesOffered = false;
+
+// The option's name in the program's text; the file in parts of 1 MB. Not online_party_folder: SuperChargers 0.11.0-beta.5
+// has that one already, but there the guest could hang at the first level.
+bool KnowsOwnCopies(const fs::path& exe) {
+  constexpr std::string_view kOption = "online_party_hold";
+  std::ifstream in(exe, std::ios::binary);
+  std::string part(size_t(1) << 20, '\0');
+  size_t kept = 0;  // the end of the part before, in case the name lies across
+  while (in) {
+    in.read(part.data() + kept, std::streamsize(part.size() - kept));
+    const size_t have = kept + size_t(in.gcount());
+    if (std::string_view(part.data(), have).find(kOption) != std::string_view::npos) return true;
+    kept = std::min(have, kOption.size() - 1);
+    std::memmove(part.data(), part.data() + have - kept, kept);
+  }
+  return false;
 }
 
 }  // namespace
@@ -367,7 +416,10 @@ void FindGames(std::vector<Found>& found, const fs::path& launcher_dir) {
     found[i].disc = DiscState::kChecking;
     // The thread keeps its own copy of what it needs and of the result (the vector may be
     // replaced meanwhile).
-    std::thread([result = found[i].disc.shared(), xex = found[i].rom / "default.xex", i] {
+    // SuperChargers only: the one game with an online co-op of its own that works without Activision's servers.
+    const fs::path own_exe = std::string_view(kGames[i].key) == "superchargers" ? found[i].exe : fs::path();
+    std::thread([result = found[i].disc.shared(), xex = found[i].rom / "default.xex", i, own = found[i].own_copies, own_exe] {
+      if (kOwnCopiesOffered && !own_exe.empty() && KnowsOwnCopies(own_exe)) own->store(true);
       if (!IsFile(xex)) {
         result->store(DiscState::kMissing);
         return;
@@ -380,7 +432,14 @@ void FindGames(std::vector<Found>& found, const fs::path& launcher_dir) {
   }
 }
 
-bool StartGame(const Found& game, std::string& error, void** process) {
+bool GameRuns(const Found& game, const Profile& profile) {
+  const fs::path folder = profile.root / GameFolderName(game.exe);
+  return skylanders::FindDataFolderHolder(folder).held || skylanders::FindDataFolderHolder(fs::path(folder) += " Update").held;
+}
+
+bool GameRuns(const Found& game) { return GameRuns(game, ActiveProfile()); }
+
+bool StartGame(const Found& game, std::string& error, void** process, const std::vector<std::string>& more) {
   // The active profile's own user data (profiles.h); nothing for the main profile. Started from
   // here, the game's F4 menu leaves out the graphics and start-up settings: they are on its card
   // (skylanders-portal settings_menu.h, #10).
@@ -390,14 +449,9 @@ bool StartGame(const Found& game, std::string& error, void** process) {
 #endif
   // Android: not passed. The game's own menu keeps its graphics page and "Restart the game" (the app's
   // RestartActivity starts it again with the same intent); both edit the settings file the card shows.
-  // The profile's name as the player's gamertag, where a game shows one (the SDK's user_name, up to
-  // 15 characters; quotes left out so the command line stays whole).
-  std::string name = ActiveProfile().name;
-  std::erase(name, '"');
-  size_t keep = std::min<size_t>(name.size(), 15);
-  while (keep > 0 && keep < name.size() && (static_cast<unsigned char>(name[keep]) & 0xC0) == 0x80) --keep;
-  name.resize(keep);  // whole UTF-8 characters only
-  if (!name.empty()) args.push_back("--user_name=" + name);
+  // The profile's name as the player's gamertag, where a game shows one (the SDK's user_name).
+  if (const std::string name = PlayerName(ActiveProfile()); !name.empty()) args.push_back("--user_name=" + name);
+  args.insert(args.end(), more.begin(), more.end());
 #ifdef __ANDROID__
   // In the app's ":game" process (de.pixdel.ssarecomp.SSAActivity): its libraries from its package folder, its
   // disc, its data in Documents/Skylanders/<game> (the figures next to it, the same for every game) and its settings
@@ -445,6 +499,60 @@ bool StartGame(const Found& game, std::string& error, void** process) {
   }
   *process = spawned;
   return true;
+}
+
+void* TakeRunningGame(const Found& game, bool& running) {
+#ifdef __ANDROID__
+  // One game at a time, in the app's ":game" process; its handle watches that process.
+  (void)game;
+  running = android::GameRunning();
+  return running ? AndroidGameHandle() : nullptr;
+#else
+  // The folder the game itself claims: --user_data_root from ProfileArgs, else its own default, which is the main
+  // profile's root (SkylandersDir) and the game's folder name there. A title update's exe (Imaginators) claims
+  // "<folder> Update" beside it, and the normal exe lets its own claim go when it hands over to that one.
+  const fs::path folder = ActiveProfile().root / GameFolderName(game.exe);
+  skylanders::DataFolderHolder holder = skylanders::FindDataFolderHolder(folder);
+  if (!holder.held) holder = skylanders::FindDataFolderHolder(fs::path(folder) += " Update");
+  running = holder.held;
+  if (!holder.held || !holder.pid) return nullptr;
+#ifdef _WIN32
+  // What the launcher's watch needs: its id, its end and its exit code.
+  HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, holder.pid);
+  if (!process) return nullptr;
+  // Its window: the games draw into an SDL window ("SDL_app").
+  struct Find {
+    DWORD pid;
+    HWND window;
+  } find{holder.pid, nullptr};
+  EnumWindows(
+      [](HWND hwnd, LPARAM p) -> BOOL {
+        auto* f = reinterpret_cast<Find*>(p);
+        DWORD owner = 0;
+        GetWindowThreadProcessId(hwnd, &owner);
+        wchar_t name[32] = L"";
+        if (owner != f->pid || !GetClassNameW(hwnd, name, 32) || std::wcscmp(name, L"SDL_app") != 0) return TRUE;
+        f->window = hwnd;
+        return FALSE;
+      },
+      reinterpret_cast<LPARAM>(&find));
+  // Without its window the copy is on its way out (a slow save, Wine hanging on exit, the old process of an F4
+  // restart): taken, the launcher would hide and wait for a process with no window to come back on (code review
+  // 2026-12-15). So the start goes the normal way: the new copy's own guard waits the old one out, or says it hangs.
+  if (!find.window) {
+    CloseHandle(process);
+    running = false;
+    return nullptr;
+  }
+  // To the front, out of the taskbar if minimized. The launcher is the foreground program (the press that started
+  // this), so Windows lets it hand that on.
+  if (IsIconic(find.window)) ShowWindow(find.window, SW_RESTORE);
+  SetForegroundWindow(find.window);
+  return process;
+#else
+  return nullptr;
+#endif
+#endif  // __ANDROID__
 }
 
 void SetInstallDir(const fs::path& dir) { g_install_dir = dir; }
@@ -507,48 +615,6 @@ std::string SetupVersion(const Game& game, const fs::path& setup) {
     return filename.substr(tar_prefix.size(), filename.size() - tar_prefix.size() - kTarSuffix.size());
   }
   return {};
-}
-
-bool VersionLess(const std::string& a, const std::string& b) {
-  // "0.1.0-beta.1": the release numbers, then the pre-release, which comes before the release.
-  auto split = [](const std::string& v, char sep) {
-    std::vector<std::string> parts;
-    size_t start = 0;
-    while (true) {
-      const size_t at = v.find(sep, start);
-      parts.push_back(v.substr(start, at == std::string::npos ? std::string::npos : at - start));
-      if (at == std::string::npos) break;
-      start = at + 1;
-    }
-    return parts;
-  };
-  auto number = [](const std::string& s) -> std::optional<unsigned long> {
-    if (s.empty() || !std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c); })) {
-      return std::nullopt;
-    }
-    return std::stoul(s);
-  };
-  // Compares two dot-separated lists: numbers as numbers (below words), words as text, a longer
-  // list after a shorter one it starts with. -1, 0 or 1.
-  auto compare = [&](const std::vector<std::string>& x, const std::vector<std::string>& y) {
-    for (size_t i = 0; i < std::min(x.size(), y.size()); ++i) {
-      const auto nx = number(x[i]), ny = number(y[i]);
-      if (nx && ny) {
-        if (*nx != *ny) return *nx < *ny ? -1 : 1;
-      } else if (nx || ny) {
-        return nx ? -1 : 1;
-      } else if (x[i] != y[i]) {
-        return x[i] < y[i] ? -1 : 1;
-      }
-    }
-    return x.size() == y.size() ? 0 : (x.size() < y.size() ? -1 : 1);
-  };
-  const size_t da = a.find('-'), db = b.find('-');
-  const int release = compare(split(a.substr(0, da), '.'), split(b.substr(0, db), '.'));
-  if (release) return release < 0;
-  const bool pa = da != std::string::npos, pb = db != std::string::npos;
-  if (pa != pb) return pa;  // a pre-release before its release
-  return pa && compare(split(a.substr(da + 1), '.'), split(b.substr(db + 1), '.')) < 0;
 }
 
 std::string InstalledVersion(const Game& game, const fs::path& exe) {
@@ -655,8 +721,8 @@ fs::path SetupLog(size_t game) {
 
 }  // namespace
 
-bool StartGameInstall(size_t game, const fs::path& setup, bool german, void** process, bool update,
-                      const fs::path& dir) {
+bool StartGameInstall(size_t game, const fs::path& setup, std::string_view language_setting, void** process,
+                      bool update, const fs::path& dir) {
   if (game >= kGames.size() || setup.empty()) return false;
   const fs::path log = SetupLog(game);
   std::error_code ec;
@@ -664,11 +730,12 @@ bool StartGameInstall(size_t game, const fs::path& setup, bool german, void** pr
   fs::remove(log, ec);
   // The screen's own size for the game's window, its settings at 2x (the "Quality" preset), or at
   // 1x in handheld mode (handheld.h, #39) and on a weak graphics card (gpu_tier.h), the portal on
-  // Automatic (hybrid, the games' default). Only a new setup writes these: the setup never
-  // overwrites a settings file.
+  // Automatic (hybrid, the games' default). At 1x the setup also writes the 3D scene's size, so the
+  // game starts with its preset "Performance", or "Fastest" on slow graphics inside the processor.
+  // Only a new setup writes these: the setup never overwrites a settings file.
   const bool light = g_handheld_active || DetectGpu().weak;
 #ifdef __ANDROID__
-  (void)german;
+
   (void)light;
   (void)dir;
   // The package's files into a fresh folder next to the game's, then swapped in: a failed or broken package leaves
@@ -743,7 +810,7 @@ bool StartGameInstall(size_t game, const fs::path& setup, bool german, void** pr
       "/NOROM=1",
       "/PORTAL=hybrid",
       light ? "/SCALE=1" : "/SCALE=2",
-      german ? "/LANGUAGE=german" : "/LANGUAGE=english",
+      std::string("/LANGUAGE=") + SetupLanguage(language_setting),
       "/RESOLUTION=" + std::to_string(w) + "x" + std::to_string(h),
       "/LOG=" + PathUtf8(log),
   };
@@ -780,10 +847,14 @@ bool StartGameInstall(size_t game, const fs::path& setup, bool german, void** pr
       toml_name,
       version,
       light ? "1" : "2",
-      german ? "german" : "english",
+      SetupLanguage(language_setting),
       resolution,
       PathUtf8(log),
       kGames[game].exe,
+      // "Fastest"'s scene size, each game's own (its settings_pages.cpp); empty: "Performance".
+      !light || !SlowIntegratedGraphics(DetectGpu()) ? ""
+      : std::string_view(kGames[game].key) == "ssa"  ? "1024x576"
+                                                     : "960x544",
   };
   void* spawned = SpawnProcess("/bin/sh", args, setup.parent_path(), true);
   if (!spawned) return false;
@@ -916,7 +987,7 @@ bool RemoveGame(size_t game, const Found& found, std::string& error, bool german
 #else
   (void)game;
   (void)found;
-  (void)german;
+
   error = "only Core of Light for Android removes games itself";
   return false;
 #endif
@@ -1036,23 +1107,103 @@ fs::path MainFiguresDir() {
 
 fs::path FiguresDir() { return ProfileFiguresDir(ActiveProfile()); }
 
-fs::path FigurePicture(uint16_t id, uint16_t variant) {
+// Spyro's Adventure has no picture of its adventure packs, Sparx, the Time Twister and Hidden Treasure (its port leaves
+// the game's white signs and another chest for them, IsStandIn in its ui_images.cpp). The later games have one of each,
+// so its own file for them counts last.
+static bool OnlyASign(std::string_view game, uint16_t id) {
+  return game == kGames[0].name_en && (id == 201 || id == 204 || id == 207 || (id >= 300 && id <= 304));
+}
+
+fs::path FigurePicture(uint16_t id, uint16_t variant, const std::string& game) {
   char name[32];
   std::snprintf(name, sizeof(name), "%u-%u.png", unsigned(id), unsigned(variant));
   // The figure's own game first (the owner's wish: each figure as its own game shows it; the games
   // themselves fill gaps from later games), then the newest game's. The pictures are the discs',
   // the same for every profile: the main profile's too.
   std::vector<std::string> games;
-  if (const auto* info = skylanders::portal::FindSkylander(id, variant)) games.emplace_back(info->game);
+  if (!game.empty()) games.push_back(game);
+  if (const auto* info = skylanders::portal::FindSkylander(id, variant); info && !OnlyASign(info->game, id)) {
+    games.emplace_back(info->game);
+  }
   for (size_t i = kGames.size(); i-- > 0;) games.emplace_back(kGames[i].name_en);
   const fs::path roots[] = {ProfilePicturesDir(ActiveProfile()), MainFiguresDir().parent_path() / "Pictures"};
-  for (const std::string& game : games) {
+  for (const std::string& from : games) {
     for (const fs::path& root : roots) {
-      const fs::path p = root / PathFromUtf8(game) / name;
+      const fs::path p = root / PathFromUtf8(from) / name;
       if (IsFile(p)) return p;
     }
   }
   return {};
+}
+
+fs::path LastPlayedPicture() {
+  // The portal menu's list (portal_menu.cpp RecentFile): a line per entry, newest first, its files parted by |. A figure's file
+  // has its catalogue name unless the player renamed it; those are passed over.
+  // Each game has its own list ("portal_menu_recent_p1_Giants.txt"), the one without a name is from before that: the newest.
+  fs::path list;
+  fs::file_time_type newest{};
+  std::error_code ec;
+  for (size_t i = 0; i <= kGames.size(); ++i) {
+    const std::string game = i < kGames.size() ? std::string("_") + kGames[i].name_en : std::string();
+    const fs::path file = FiguresDir() / PathFromUtf8("portal_menu_recent_p1" + game + ".txt");
+    const fs::file_time_type time = fs::last_write_time(file, ec);
+    if (!ec && (list.empty() || time > newest)) {
+      list = file;
+      newest = time;
+    }
+  }
+  std::ifstream in(list);
+  std::string line;
+  for (int i = 0; i < 12 && std::getline(in, line); ++i) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    line = line.substr(0, line.find('|'));
+    if (const size_t cut = line.find_last_of("/\\"); cut != std::string::npos) line = line.substr(cut + 1);
+    if (const size_t dot = line.rfind('.'); dot != std::string::npos) line.resize(dot);
+    for (const skylanders::portal::SkylanderInfo& sky : skylanders::portal::AllSkylanders()) {
+      if (sky.name != line) continue;
+      if (fs::path picture = FigurePicture(sky.id, sky.variant); !picture.empty()) return picture;
+    }
+  }
+  return {};
+}
+
+std::vector<FigurePictures> FigurePicturesByGame() {
+  // The folders read once each (asking FigurePicture for every figure there is would be thousands of file checks).
+  std::vector<FigurePictures> pictures(kGames.size());
+  const fs::path roots[] = {ProfilePicturesDir(ActiveProfile()), MainFiguresDir().parent_path() / "Pictures"};
+  for (size_t i = 0; i < kGames.size(); ++i) {
+    for (const fs::path& root : roots) {  // the profile's own picture first: the main one's doesn't replace it
+      std::error_code ec;
+      for (fs::directory_iterator it(root / PathFromUtf8(kGames[i].name_en), ec), end; !ec && it != end;
+           it.increment(ec)) {
+        unsigned id = 0, variant = 0;
+        int read = 0;
+        const std::string name = PathUtf8(it->path().filename());
+        if (std::sscanf(name.c_str(), "%u-%u.png%n", &id, &variant, &read) != 2 || size_t(read) != name.size() ||
+            id > 0xFFFF || variant > 0xFFFF) {
+          continue;
+        }
+        pictures[i].emplace(std::pair{uint16_t(id), uint16_t(variant)}, it->path());
+      }
+    }
+  }
+  return pictures;
+}
+
+FigurePictures AllFigurePictures(const std::vector<FigurePictures>& by_game) {
+  // FigurePicture's order: the figure's own game, then the newest game's.
+  FigurePictures pictures;
+  for (size_t i = std::min(by_game.size(), kGames.size()); i-- > 0;) {
+    for (const auto& [key, path] : by_game[i]) {
+      const auto* info = skylanders::portal::FindSkylander(key.first, key.second);
+      if (info && info->game == kGames[i].name_en && !OnlyASign(info->game, key.first)) {
+        pictures[key] = path;
+      } else {
+        pictures.emplace(key, path);
+      }
+    }
+  }
+  return pictures;
 }
 
 int CountFigures() {
