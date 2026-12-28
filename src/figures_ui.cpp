@@ -309,6 +309,12 @@ void FiguresScreen::LoadGems() {
   }
 }
 
+bool FiguresScreen::AnyGameRuns() const {
+  if (game_running_) return true;
+  if (!games_) return false;
+  return std::any_of(games_->begin(), games_->end(), [](const Found& g) { return !g.exe.empty() && GameRuns(g); });
+}
+
 bool FiguresScreen::GemFound(const Figure& f) const {
   const auto it = f.character.empty() ? gems_.end() : gems_.find(f.character);
   return it != gems_.end() && std::any_of(it->second.begin(), it->second.end(),
@@ -548,11 +554,22 @@ void FiguresScreen::Open(const fs::path& figures_dir, const std::vector<Found>* 
           })) {
         continue;
       }
-    } else if (have.contains(plain) || marked_.contains(plain)) {
+    } else if (have.contains(plain)) {
       continue;
     }
     const auto data = sp::LoadFigureFile(copy);
     if (!data) continue;
+    if (!toy_number && marked_.contains(plain)) {
+      // Marked as owned before the toy was on the portal: its card is there, the copy knows the rest.
+      const auto mine = std::find_if(owned_.begin(), owned_.end(), [&](const Figure& m) {
+        return m.marked && m.id == plain.first && m.variant == plain.second;
+      });
+      if (mine != owned_.end()) {
+        mine->stats = sp::ParseFigureStats(*data);
+        mine->trap = sp::ReadTrapVillain(*data);
+      }
+      continue;
+    }
     Figure f;
     f.id = plain.first;
     f.variant = plain.second;
@@ -975,9 +992,9 @@ void FiguresScreen::OpenEdit(const Figure& f) {
   // A run is only one while its figures come up by playing.
   if (const RunKind run = games_ ? ActiveRunKind(*games_) : RunKind::kNormal; run == RunKind::kSoulGems || run == RunKind::kNuzlocke) {
     say(run == RunKind::kNuzlocke
-            ? (german_ ? "Nicht w\xC3\xA4hrend eines Nuzlocke-Laufs: Da z\xC3\xA4hlt, was du erspielst."
+            ? (german_ ? "Nicht im Nuzlocke-Durchlauf: Da z\xC3\xA4hlt, was du erspielst."
                        : "Not during a Nuzlocke run: what counts there is what you earn by playing.")
-            : (german_ ? "Nicht w\xC3\xA4hrend eines Seelenstein-Laufs: Da z\xC3\xA4hlt, was du erspielst."
+            : (german_ ? "Nicht im Seelenstein-Durchlauf: Da z\xC3\xA4hlt, was du erspielst."
                        : "Not during a Soul Gem run: what counts there is what you earn by playing."));
     return;
   }
@@ -1026,10 +1043,7 @@ void FiguresScreen::OpenEdit(const Figure& f) {
     dl->AddCircleFilled(c, r + 5, Rgba(14, 20, 48), 64);
     DrawFace(dl, c, r, f, 255, 255);
   };
-  // Also a game that wasn't started from here (GameRuns: who holds its data folder).
-  subject.locked = [this] {
-    return game_running_ || (games_ && std::any_of(games_->begin(), games_->end(), [](const Found& g) { return !g.exe.empty() && GameRuns(g); }));
-  };
+  subject.locked = [this] { return AnyGameRuns(); };
   if (const std::string why = edit_page_.Open(std::move(subject)); !why.empty()) {
     say(why);
     return;
@@ -1208,6 +1222,13 @@ void FiguresScreen::DrawTree(float width, float height, float u) {
   if (CanEdit(tree_figure_)) {
     hx = Hint(dl, bold_, hs, {hx, hy}, "X", Rgba(50, 120, 220), german_ ? "Bearbeiten" : "Edit");
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false) || ImGui::IsKeyPressed(ImGuiKey_X, false)) OpenEdit(tree_figure_);
+  } else if (edit_enabled_ && tree_figure_.file.empty() && KindOf(tree_figure_) == 0 &&
+             (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false) || ImGui::IsKeyPressed(ImGuiKey_X, false))) {
+    // A real toy: its values come from a game's copy of it, there is no figure file to change.
+    message_ = german_ ? "Nur Figurendateien lassen sich bearbeiten. Das hier ist eine echte Figur, ihre Werte liegen auf ihr selbst."
+                       : "Only figure files can be edited. This one is a real toy, its values are on the toy itself.";
+    message_until_ = ImGui::GetTime() + 5.0;
+    message_kind_ = NoticeKind::kInfo;
   }
   DrawMessage(width, u);
   hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60), german_ ? "Zur\xC3\xBC" "ck" : "Back");
@@ -1611,8 +1632,10 @@ void FiguresScreen::Draw(float width, float height) {
              ? (german_ ? "Von deinen Favoriten ist keine Figur da (" + ButtonText("X", true, "A") + ": alle Skylander)."
                         : "None of your favourites is among your figures (" + ButtonText("X", false, "A") + ": every Skylander).")
          : all_ ? (german_ ? "Keine Skylander." : "No Skylanders.")
-              : (german_ ? "Hier sind noch keine Figuren (Ordner Dokumente\\Skylanders\\Figures)."
-                         : "No figures here yet (folder Documents\\Skylanders\\Figures)."),
+              : (german_ ? "Noch keine Figuren. Starte ein Spiel und w\xC3\xA4hle im Portal-Men\xC3\xBC einen Skylander, oder stell einen echten auf dein "
+                           "Portal: Dann ist er auch hier. Figurendateien, die du schon hast, kommen nach Dokumente\\Skylanders\\Figures."
+                         : "No figures yet. Start a game and pick a Skylander in the portal menu, or put a real one on your portal: then it "
+                           "shows up here. Figure files you already have go into Documents\\Skylanders\\Figures."),
          grid_w);
   }
   const auto middle = [&](int c) { return left + step * (float(c) + 0.5f); };
@@ -1705,8 +1728,10 @@ void FiguresScreen::Draw(float width, float height) {
         float line = at.y + r + 9 * u;
         for (const std::string& part : {first, second}) {
           if (part.empty()) continue;
-          const std::string name = Fit(bold_, ts, part, step - 8 * u);
-          Text(dl, bold_, ts, {at.x - TextWidth(bold_, ts, name) * 0.5f, line},
+          // A little too long: smaller letters first, cut only when 12 is still too large.
+          const float ps = std::clamp(ts * (step - 8 * u) / std::max(1.0f, TextWidth(bold_, ts, part)), 12 * u, ts);
+          const std::string name = Fit(bold_, ps, part, step - 7 * u);
+          Text(dl, bold_, ps, {at.x - TextWidth(bold_, ps, name) * 0.5f, line + (ts - ps) * 0.5f},
                chosen ? kGold : Rgba(235, 238, 250, f.owned ? 255 : 150), name);
           line += 17 * u;
         }
@@ -1750,9 +1775,9 @@ void FiguresScreen::Draw(float width, float height) {
   // Start / Del: reset or delete the chosen figure of the owner's (#75), asked first.
   if (n && !shown[selected_]->file.empty() &&
       (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false) || ImGui::IsKeyPressed(ImGuiKey_Delete, false))) {
-    if (game_running_) {
+    if (AnyGameRuns()) {
       message_ = german_ ? "Erst das Spiel beenden: Es k\xC3\xB6nnte die Figur noch speichern."
-                         : "Close the game first: it could still write this figure.";
+                         : "Close the game first: it could still save this figure.";
       message_until_ = ImGui::GetTime() + 5.0;
       message_kind_ = NoticeKind::kInfo;
     } else {
@@ -1798,8 +1823,8 @@ void FiguresScreen::Draw(float width, float height) {
       tree_index_ = 0;
     } else {
       // Say why nothing opens: the games leave a figure's tree once they have shown it.
-      message_ = german_ ? "Noch keine Verbesserungen da: Das Spiel legt sie ab, wenn die Figur einmal darin war."
-                         : "No upgrade tree yet: it appears once the figure has been in the game.";
+      message_ = german_ ? "Noch keine Verbesserungen da: Sie kommen, sobald die Figur einmal im Spiel war."
+                         : "No upgrades here yet: they come once the figure has been in the game.";
       message_until_ = ImGui::GetTime() + 5.0;
       message_kind_ = NoticeKind::kInfo;
     }
@@ -1979,15 +2004,15 @@ void FiguresScreen::Draw(float width, float height) {
       Text(dl, regular_, 18 * u, {x, y}, kDim,
            f.marked ? (german_ ? "Als \xE2\x80\x9E" "Hab ich\xE2\x80\x9C markiert; im Figurenordner ist keine Datei von ihm. "
                                  "Y nimmt die Markierung zur\xC3\xBC" "ck."
-                               : "Marked \"I own it\"; there is no file of it in the figure folder. Y removes the "
+                               : "Marked \"I own it\"; there is no file of it in the figures folder. Y removes the "
                                  "mark.")
            : f.owned ? (german_ ? "Noch nicht gespielt: Die Figur hat noch keinen Spielstand."
                                 : "Not played yet: the figure has no progress saved.")
                      : !marks_enabled_ || f.twin ? (german_ ? "Nicht in deinem Figurenordner."
-                                                 : "Not in your figure folder.")
+                                                 : "Not in your figures folder.")
                      : (german_ ? "Nicht in deinem Figurenordner. Hast du ihn trotzdem? Y markiert ihn als "
                                   "\xE2\x80\x9E" "Hab ich\xE2\x80\x9C."
-                                : "Not in your figure folder. Do you have it anyway? Y marks it \"I own it\"."),
+                                : "Not in your figures folder. Do you have it anyway? Y marks it \"I own it\"."),
            w);
     }
     // The file's name at the bottom, below the rows (left out when they fill the panel).
@@ -2067,10 +2092,11 @@ void FiguresScreen::DrawBoard(float width, float height, float u) {
     board_ = false;
     return;
   }
-  // The profile's figures with progress (their files'), the Skylanders only.
+  // The profile's figures with progress, the Skylanders only: the files' and the real toys', whose values come from the
+  // games' copies of them and who have no file of their own here (Core of Light #334).
   std::vector<const Figure*> mine;
   for (const Figure& f : owned_) {
-    if (f.stats && !f.file.empty() && f.element != sp::Element::kNone && KindOf(f) != kKindTraps) mine.push_back(&f);
+    if (f.stats && f.element != sp::Element::kNone && KindOf(f) != kKindTraps) mine.push_back(&f);
   }
   struct List {
     const char *de, *en;

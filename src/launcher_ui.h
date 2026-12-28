@@ -247,7 +247,7 @@ class LauncherUi {
   bool install_is_update_ = false;
   void UpdateInstall();
   // Updates from GitHub Releases (updates.h, #17). The releases known (the last check's, then a
-  // check in the background once a day or when asked) go into setups_: a game whose release is
+  // check in the background at most every six hours or when asked) go into setups_: a game whose release is
   // newer than its setup here gets the release's setup, downloaded when it is needed (the card
   // shows the progress). The launcher's own newer release is offered at the start, when it was
   // installed by its setup.
@@ -268,6 +268,14 @@ class LauncherUi {
   // error): not offline, not while one runs, at most every ten minutes.
   void RequestUpdateCheck(const std::string& why);
   double last_requested_check_ = -1.0e9;
+  // The games' downloads aren't known, as after a start without internet: asked for again, at most every 20 s. True while GitHub is
+  // being asked.
+  bool LookForSetups();
+  double last_setups_check_ = -1.0e9;
+  std::string install_note_;  // why the last download or setup of a game came to nothing
+  // X and the box on the start screen: a disc, or the setup's page for them while no game is installed.
+  void ChooseDisc();
+  bool NoGameInstalled() const;
   void UpdateReleases();
   void ReinstallPending();  // "Spiel neu installieren", once the check it started ended
   int reinstall_after_check_ = -1;
@@ -380,6 +388,8 @@ class LauncherUi {
   // Something else changes the files of this game, or the game itself runs, for any profile: true, and a note says so.
   bool FilesBusy(size_t index);
   bool StillRuns(size_t index);
+  // The name of a game that runs on any profile's data, also one started from its own shortcut; empty when none does.
+  std::string RunningGame();
   // The other way round, for what else changes a game's files.
   bool UnpackingUpdate();
   // 1 or 2 when the file is one of the two's packed update, else 0.

@@ -6,6 +6,7 @@
 #include <bit>
 #include <cfloat>
 #include <cmath>
+#include <tuple>
 #include <utility>
 
 #include "game_font.h"
@@ -89,19 +90,19 @@ std::string FigureEditPage::Open(Subject subject) {
   mode_ = Mode::kPage;
   at_ = 0;
   if (subject.locked && subject.locked()) {
-    return german_ ? "Erst das Spiel beenden: Es k\xC3\xB6nnte die Figur noch speichern." : "Close the game first: it could still write this figure.";
+    return german_ ? "Erst das Spiel beenden: Es k\xC3\xB6nnte die Figur noch speichern." : "Close the game first: it could still save this figure.";
   }
   switch (file_.Open(subject.file, subject.figures_dir)) {
     case FigureEditFile::Refusal::kNone: break;
     case FigureEditFile::Refusal::kRealToy:
-      return german_ ? "Das ist die Kopie eines echten Spielzeugs. Die l\xC3\xA4sst sich nicht bearbeiten." : "This is the copy of a real toy. Those can't be edited.";
+      return german_ ? "Das ist die Kopie eines echten Spielzeugs. Die l\xC3\xA4sst sich nicht bearbeiten." : "This is a copy of a real toy. Those can't be edited.";
     case FigureEditFile::Refusal::kUnreadable:
       return german_ ? "Die Datei der Figur l\xC3\xA4sst sich nicht lesen." : "The figure's file can't be read.";
     case FigureEditFile::Refusal::kKind:
       switch (file_.kind()) {
         case sp::EditRefusal::kImaginators:
-          return german_ ? "Sensei und Kreationskristalle sind signiert. Die lassen sich hier nicht bearbeiten."
-                         : "Senseis and creation crystals are signed. They can't be edited here.";
+          return german_ ? "Sensei und Kreationskristalle sind gesch\xC3\xBCtzt und lassen sich hier nicht bearbeiten."
+                         : "Senseis and creation crystals are protected and can't be edited here.";
         case sp::EditRefusal::kVehicle:
           return german_ ? "Fahrzeuge lassen sich noch nicht bearbeiten." : "Vehicles can't be edited yet.";
         case sp::EditRefusal::kDamaged:
@@ -174,9 +175,9 @@ std::string FigureEditPage::Value(Row row) const {
     }
     case Row::kNickname: return edit_.nickname.empty() ? (german_ ? "Keiner" : "None") : edit_.nickname;
     case Row::kHeroic: {
-      const int done = std::popcount(edit_.heroic);
-      if (done == 32) return german_ ? "Alle 32 geschafft" : "All 32 done";
-      return std::to_string(done) + (german_ ? " von 32 geschafft" : " of 32 done");
+      const int done = std::popcount(edit_.heroic) + std::popcount(edit_.giants_heroic);
+      if (done == 56) return german_ ? "Alle 56 geschafft" : "All 56 done";
+      return std::to_string(done) + (german_ ? " von 56 geschafft" : " of 56 done");
     }
   }
   return {};
@@ -207,11 +208,13 @@ void FigureEditPage::Step(Row row, int by, bool big) {
     case Row::kNickname: break;
     // All, none, and what the figure has when that is something between.
     case Row::kHeroic: {
-      const uint32_t had = file_.now().heroic, all = sp::kAllHeroicChallenges;
-      const uint32_t states[3] = {0, had, all};
-      const int count = had && had != all ? 3 : 2, at = edit_.heroic == 0 ? 0 : edit_.heroic == all ? count - 1 : 1;
+      using Both = std::pair<uint32_t, uint32_t>;  // Spyro's Adventure's and Giants' own
+      const Both none{0, 0}, had{file_.now().heroic, file_.now().giants_heroic};
+      const Both all{sp::kAllHeroicChallenges, sp::kAllGiantsHeroicChallenges}, is{edit_.heroic, edit_.giants_heroic};
+      const Both states[3] = {none, had, all};
+      const int count = had != none && had != all ? 3 : 2, at = is == none ? 0 : is == all ? count - 1 : 1;
       const int next = (at + (by > 0 ? 1 : count - 1)) % count;
-      edit_.heroic = count == 3 ? states[next] : next ? all : 0;
+      std::tie(edit_.heroic, edit_.giants_heroic) = count == 3 ? states[next] : next ? all : none;
       break;
     }
   }
@@ -229,8 +232,8 @@ void FigureEditPage::Press(const Place& place) {
     case Row::kHeroic: Step(place.row, 1, false); break;
     case Row::kHat:
       if (subject_.hats.empty()) {
-        Say(NoticeKind::kInfo, german_ ? "Noch keine H\xC3\xBCte da: Das Spiel legt sie beim ersten Start ab."
-                                       : "No hats yet: a game leaves them at its first start.");
+        Say(NoticeKind::kInfo, german_ ? "Noch keine H\xC3\xBCte da: Sie kommen, sobald ein Spiel lief."
+                                       : "No hats yet: they come once a game has run.");
         break;
       }
       hat_at_ = 0;
@@ -261,11 +264,11 @@ void FigureEditPage::Save() {
       break;
     case FigureEditFile::Result::kMeanwhile:
       Say(NoticeKind::kBad, german_ ? "Nicht gespeichert: Die Datei hat sich inzwischen ge\xC3\xA4ndert. \xC3\x96" "ffne die Figur neu."
-                                    : "Not saved: the file has changed meanwhile. Open the figure again.");
+                                    : "Not saved: the file has since changed. Open the figure again.");
       break;
     case FigureEditFile::Result::kNoBackup:
-      Say(NoticeKind::kBad, german_ ? "Nicht gespeichert: Die Sicherung davor lie\xC3\x9F sich nicht anlegen."
-                                    : "Not saved: the backup before it could not be made.");
+      Say(NoticeKind::kBad, german_ ? "Nicht gespeichert: Die Sicherung lie\xC3\x9F sich nicht anlegen."
+                                    : "Not saved: the backup could not be made.");
       break;
     default: Say(NoticeKind::kBad, german_ ? "Die Figur lie\xC3\x9F sich nicht speichern." : "Could not save the figure."); break;
   }
@@ -446,7 +449,7 @@ bool FigureEditPage::Draw(float width, float height, float u) {
       case Row::kPath: return edit_.path != was.path;
       case Row::kHat: return edit_.hat != was.hat;
       case Row::kNickname: return edit_.nickname != was.nickname;
-      case Row::kHeroic: return edit_.heroic != was.heroic;
+      case Row::kHeroic: return edit_.heroic != was.heroic || edit_.giants_heroic != was.giants_heroic;
     }
     return false;
   };
@@ -592,8 +595,8 @@ void FigureEditPage::DrawDetails(ImDrawList* dl, ImVec2 a, ImVec2 b, float u, co
           status = hat->bonuses;
           picture = hat->picture;
         }
-        text = subject_.hats.empty() ? (german_ ? "Noch keine H\xC3\xBCte da: Das Spiel legt sie beim ersten Start ab."
-                                                : "No hats yet: a game leaves them at its first start.")
+        text = subject_.hats.empty() ? (german_ ? "Noch keine H\xC3\xBCte da: Sie kommen, sobald ein Spiel lief."
+                                                : "No hats yet: they come once a game has run.")
                : edit_.hat > 45      ? (german_ ? "Ein Spiel, das \xC3\xA4lter ist als der Hut, zeigt ihn nicht." : "A game older than the hat doesn't show it.")
                                      : std::string();
         break;
@@ -605,8 +608,8 @@ void FigureEditPage::DrawDetails(ImDrawList* dl, ImVec2 a, ImVec2 b, float u, co
       case Row::kHeroic:
         title = german_ ? "Heroische Herausforderungen" : "Heroic Challenges";
         status = Value(Row::kHeroic);
-        text = german_ ? "Die 32 aus Spyro's Adventure, mit ihren Boni. Stufe, Gold und Hut bleiben."
-                       : "The 32 of Spyro's Adventure, with their bonuses. Level, gold and hat stay.";
+        text = german_ ? "Die 32 aus Spyro's Adventure und die 24 aus Giants, mit ihren Boni. Stufe, Gold und Hut bleiben."
+                       : "The 32 of Spyro's Adventure and the 24 of Giants, with their bonuses. Level, gold and hat stay.";
         break;
     }
   }

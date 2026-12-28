@@ -24,6 +24,7 @@
 #include "nxe_art.h"
 #include "pad_state.h"
 #include "pe_imports.h"
+#include "plain_errors.h"
 #include "platform.h"
 #include "portal/data_folder.h"
 #include "portal/figure_catalog.h"
@@ -462,10 +463,12 @@ void LauncherUi::UpdateInstall() {
     const std::string why = GameInstallError(game);
     HubWarn("install: " + std::string(AllGames()[game].name_en) + (update ? " update" : " install") +
             " stopped, code " + std::to_string(code) + (why.empty() ? std::string() : ": " + why));
-    char text[256];
+    const std::string plain = GameInstallText(why, german_);
+    install_note_ = plain;
+    char text[512];
     // code is an int64_t: %lld (a %d took 32 bits of it, the Linux build warned).
     std::snprintf(text, sizeof(text), german_ ? "%s: Installation abgebrochen (Code %lld)%s%s" : "%s: installation stopped (code %lld)%s%s",
-                  name.c_str(), static_cast<long long>(code), why.empty() ? "" : ": ", why.c_str());
+                  name.c_str(), static_cast<long long>(code), plain.empty() ? "" : ": ", plain.c_str());
     error_ = text;
   }
   ShowNotice(code == 0 && game < found_.size() && !found_[game].exe.empty() ? NoticeKind::kGood : NoticeKind::kBad, 8.0);
@@ -732,6 +735,7 @@ void LauncherUi::GameRunning() {
 void LauncherUi::AddDisc(const std::filesystem::path& disc) {
   if (PackedUpdateTitle(disc)) return TakeUpdatePackage(disc, 0);
   // During the first-run setup a dropped disc is filled in there (its game's row) instead.
+  if (!setup_.is_open() && NoGameInstalled()) setup_.OpenDiscs();
   if (setup_.is_open()) {
     setup_.AddDisc(disc);
     return;
@@ -782,7 +786,7 @@ bool LauncherUi::DiscReady(size_t index) {
       if (!import_.running()) OpenDiscBrowser();
       return false;
     case DiscState::kOther:
-      say(("Diese Disc-Version unterst\xC3\xBCtzt das Spiel nicht (" + ButtonText("X", true, "D") + ": eine andere Disc einlesen)").c_str(),
+      say(("Das Spiel unterst\xC3\xBCtzt diese Disc-Version nicht (" + ButtonText("X", true, "D") + ": eine andere Disc einlesen)").c_str(),
           ("The game doesn't support this disc version (" + ButtonText("X", false, "D") + ": set up another disc)").c_str());
       return false;
     default:
@@ -823,6 +827,15 @@ void LauncherUi::Start(size_t index) {
       if (!BeginInstall(index, false)) {
         say("Der Installer lie\xC3\x9F sich nicht starten", "Could not start the installer");
         error_kind_ = NoticeKind::kBad;
+      }
+      return;
+    }
+    if (!Offline() && releases_.empty()) {
+      if (LookForSetups()) {
+        say("Der Download wird gesucht. Dr\xC3\xBC" "ck gleich noch einmal.", "Looking for its download. Press again in a moment.");
+      } else {
+        say("Keine Verbindung zu GitHub. Pr\xC3\xBC" "f deine Internetverbindung und versuch es noch einmal.",
+            "No connection to GitHub. Check your internet connection and try again.");
       }
       return;
     }
@@ -1568,6 +1581,21 @@ bool LauncherUi::StillRuns(size_t index) {
   return true;
 }
 
+static std::string CloseFirst(const std::string& game, bool german) {
+  return german ? "Beende erst " + game + ", dann geht es." : "Close " + game + " first, then try again.";
+}
+
+std::string LauncherUi::RunningGame() {
+  const std::vector<Profile> profiles = LoadProfiles(german_);
+  for (size_t i = 0; i < found_.size(); ++i) {
+    if (found_[i].exe.empty()) continue;
+    if (std::any_of(profiles.begin(), profiles.end(), [&](const Profile& p) { return GameRuns(found_[i], p); })) {
+      return german_ ? AllGames()[i].name_de : AllGames()[i].name_en;
+    }
+  }
+  return {};
+}
+
 bool LauncherUi::UnpackingUpdate() {
   if (!title_update_.running()) return false;
   ShowToast(german_ ? "Warte, bis das Update entpackt ist." : "Wait until the update is unpacked.", 8.0);
@@ -1660,7 +1688,7 @@ bool LauncherUi::DrawTakeOut(float width, float height) {
       const std::string kept = TakeTitleUpdateOut(found_[index].rom);
       ShowToast(kept.empty() ? (german_ ? "Das Update lie\xC3\x9F sich nicht herausnehmen. L\xC3\xA4uft das Spiel noch?"
                                         : "The update couldn't be taken out. Is the game still running?")
-                             : (german_ ? "Das Update ist heraus. Seine Dateien liegen noch neben dem Spiel, im Ordner " + kept + "."
+                             : (german_ ? "Das Update ist raus. Seine Dateien liegen noch neben dem Spiel, im Ordner " + kept + "."
                                         : "The update is out. Its files are still beside the game, in the folder " + kept + "."),
                 12.0);
       language_label_pending_ = true;
@@ -1800,9 +1828,9 @@ bool LauncherUi::DrawLanguage(float width, float height) {
   Text(dl, bold_, 32 * u, {(width - TextWidth(bold_, 32 * u, title)) * 0.5f, a.y + 26 * u}, kGold, title);
   const char* line = language_for_sc_
                          ? (german_ ? "Welche Sprache soll SuperChargers sprechen? Danach w\xC3\xA4hlst du eine Xbox-360-Disc "
-                                      "des Spiels, die sie hat (.iso oder entpackter Ordner; auch ein anderer Build geht)."
+                                      "des Spiels, die sie hat (.iso oder entpackter Ordner; auch eine andere Fassung geht)."
                                     : "Which language should SuperChargers speak? Then you pick an Xbox 360 disc of the "
-                                      "game that has it (.iso or unpacked folder; another build is fine).")
+                                      "game that has it (.iso or unpacked folder; another edition is fine).")
                      : language_source_.empty()
                          ? (german_ ? "Welche Sprache soll Imaginators sprechen? Danach w\xC3\xA4hlst du deine PS3-Disc "
                                       "des Spiels (.iso oder entpackter Ordner)."
@@ -2021,7 +2049,8 @@ bool LauncherUi::DrawProfileBadge(float width, float u) {
       if (used) {
         text += german_ ? game + " benutzt es." : game + " uses it.";
       } else {
-        text += german_ ? game + " spielt mit dem virtuellen Portal. F\xC3\xBCr das echte: Einstellungen des Spiels (Y / Tab) > Portal > \"Automatisch\" oder \"Nur echtes Portal\"."
+        text += german_ ? game + " spielt mit dem virtuellen Portal. F\xC3\xBCr das echte: Einstellungen des Spiels (Y / "
+                                 "Tab) > Portal > \xE2\x80\x9E" "Automatisch\xE2\x80\x9C oder \xE2\x80\x9ENur echtes Portal\xE2\x80\x9C."
                         : game + " plays with the virtual portal. To use the real one: the game's settings (Y / Tab) > Portal > \"Automatic\" or \"Real portal only\".";
       }
       ShowToast(text, 10.0);
@@ -2432,6 +2461,14 @@ bool LauncherUi::DrawImportQuestion(float width, float height) {
 void LauncherUi::StartDataImport(bool replace_settings) {
   import_replace_settings_ = replace_settings;
   ask_import_figures_ = !data_transfer_.figures_differ().empty();
+  // A running game writes its settings and the figures it has on the portal over the file's.
+  if (ask_import_figures_ || replace_settings) {
+    if (const std::string game = RunningGame(); !game.empty()) {
+      ask_import_figures_ = false;
+      ShowToast(CloseFirst(game, german_), 8.0);
+      return;
+    }
+  }
   if (!ask_import_figures_) data_transfer_.StartImport(replace_settings, false);
 }
 
@@ -2933,8 +2970,8 @@ bool LauncherUi::DrawOneGameImportQuestion(float width, float height) {
                           "auf der Karte holt einen zur\xC3\xBC" "ck), dann durch die aus der Datei ersetzt. Bevor "
                           "eine deiner "
                           "Figuren ersetzt wird, fragt Core of Light."
-                        : "Saves in the file: %zu, yours here: %zu. Yours go into the backups first (RT on the card puts "
-                          "one back), then the file's take their place. You're asked before any of your figures is "
+                        : "Saves in the file: %zu, yours here: %zu. Yours are backed up first (RT on the card puts one "
+                          "back), then replaced by the file's. You're asked before any of your figures is "
                           "replaced.",
                 data_transfer_.one_game_saves(), data_transfer_.one_game_saves_here());
   dl->AddText(regular_, 20 * u, {a.x + 36 * u, a.y + 88 * u}, kWhite, text, nullptr, bw - 72 * u);
@@ -2953,7 +2990,8 @@ bool LauncherUi::DrawOneGameImportQuestion(float width, float height) {
   if (replace || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
     ask_one_game_import_ = false;
     // Not while that game runs: it would write its saves over the file's, or read half-replaced ones.
-    if (!running_key_.empty() && running_game_ == size_t(data_transfer_.one_game())) {
+    if ((!running_key_.empty() && running_game_ == size_t(data_transfer_.one_game())) ||
+        GameRuns(found_[size_t(data_transfer_.one_game())])) {
       ShowToast(std::string(german_ ? "Schlie\xC3\x9F" "e zuerst " : "Close ") + (german_ ? g.name_de : g.name_en) +
                     (german_ ? "." : " first."),
                 8.0);
@@ -2983,7 +3021,7 @@ bool LauncherUi::DrawReimportQuestion(float width, float height) {
   Text(dl, bold_, 34 * u, {(width - TextWidth(bold_, 34 * u, title)) * 0.5f, a.y + 30 * u}, kGold, title);
   const std::string text = ask_reimport_ +
                            (german_ ? ". Die Disc noch einmal einlesen? Spielst\xC3\xA4nde und Einstellungen bleiben."
-                                    : ". Set up the disc again? Saves and settings stay.");
+                                    : ". Add the disc again? Saves and settings stay.");
   dl->AddText(regular_, 20 * u, {a.x + 36 * u, a.y + 88 * u}, kWhite, text.c_str(), nullptr, bw - 72 * u);
   const ImGuiIO& io = ImGui::GetIO();
   auto button = [&](float x, const char* pad, ImU32 col, const char* label) {
@@ -3363,6 +3401,27 @@ void LauncherUi::RequestUpdateCheck(const std::string& why) {
   if (Offline() || work_->checking.load() || ImGui::GetTime() - last_requested_check_ < 600.0) return;
   last_requested_check_ = ImGui::GetTime();
   StartUpdateCheck(false, why);
+}
+
+bool LauncherUi::LookForSetups() {
+  if (!Offline() && releases_.empty() && !work_->checking.load() && ImGui::GetTime() - last_setups_check_ >= 20.0) {
+    last_setups_check_ = ImGui::GetTime();
+    StartUpdateCheck(false, "no game's download is known");
+  }
+  return work_->checking.load();
+}
+
+bool LauncherUi::NoGameInstalled() const {
+  return std::none_of(found_.begin(), found_.end(), [](const Found& f) { return !f.exe.empty(); });
+}
+
+void LauncherUi::ChooseDisc() {
+  // The disc goes into its game's folder: without one the setup, which installs the game first.
+  if (NoGameInstalled()) {
+    setup_.OpenDiscs();
+  } else {
+    OpenDiscBrowser();  // ISO files and unpacked discs alike, with the pad (file_browser.h)
+  }
 }
 
 void LauncherUi::StartUpdateCheck(bool manual, const std::string& why) {
@@ -3760,7 +3819,11 @@ void LauncherUi::UpdateQueue() {
 // small portals with the link between them, then the name; framed in gold when chosen with the pad. True when clicked.
 std::vector<LauncherUi::Place> LauncherUi::Places() const {
   std::vector<Place> places{Place::kFigures, Place::kModes};
+#ifdef _WIN32
   if (coop_available_) places.push_back(Place::kTogether);
+#elif !defined(__ANDROID__)
+  places.push_back(Place::kTogether);  // not there yet on Linux: OpenCoop says so (#326: a hidden button looks like a fault)
+#endif
   for (const Place place : {Place::kAchievements, Place::kSaves, Place::k3ds, Place::kSettings}) {
 #ifdef __ANDROID__
     if (place == Place::k3ds) continue;  // no 3DS games there
@@ -3777,7 +3840,7 @@ void LauncherUi::OpenPlace(Place place) {
       figures_screen_.Open(FiguresDir(), &found_);
       break;
     case Place::kModes:
-      modes_screen_.Open(found_, !running_key_.empty());
+      modes_screen_.Open(found_, !running_key_.empty() || !RunningGame().empty());  // also one started without Core of Light
       break;
     case Place::kTogether:
       OpenCoop();
@@ -3888,7 +3951,7 @@ int LauncherUi::DrawPlaces(float width, float top, float bottom, float u) {
   const ImGuiIO& io = ImGui::GetIO();
   const std::vector<Place> places = Places();
   static const char* const kNames[][2] = {
-      {"Figuren", "Figures"},     {"Spielmodus", "Game modes"}, {"Zusammen spielen", "Play together"}, {"Erfolge", "Achievements"},
+      {"Sammlung", "Collection"}, {"Spielmodus", "Game mode"}, {"Zusammen spielen", "Play together"}, {"Erfolge", "Achievements"},
       {"Spielst\xC3\xA4nde", "Saves"}, {"3DS-Spiele", "3DS games"},  {"Einstellungen", "Settings"}};
   const float step = std::min(166 * u, (width - 96 * u) / float(places.size()));
   const float r = std::min(25 * u, (bottom - top - 34 * u) * 0.5f);
@@ -3942,7 +4005,14 @@ void LauncherUi::SayCoopUpdate() {
 }
 
 void LauncherUi::OpenCoop() {
-  if (!coop_available_) return;
+  if (!coop_available_) {
+#ifndef _WIN32
+    ShowToast(german_ ? "Online zusammen spielen geht bisher nur unter Windows."
+                      : "Playing together online only works on Windows so far.",
+              8.0);
+#endif
+    return;
+  }
   // Both need the same version, and the check by itself is only every six hours: a host played on without the fix that was
   // out for two hours (2026-12-22).
   if (hub_update_) {
@@ -3959,7 +4029,7 @@ void LauncherUi::HostGame(size_t game) {
   coop_host_pick_ = false;
   if (game >= found_.size() || found_[game].exe.empty()) {
     ShowToast(german_ ? "Dieses Spiel ist noch nicht eingerichtet (" + ButtonText("X", true, "D") + ": Disc einlesen)."
-                      : "This game isn't set up yet (" + ButtonText("X", false, "D") + ": add a disc).",
+                      : "This game isn't set up yet (" + ButtonText("X", false, "D") + ": add the disc).",
               5.0);
     return;
   }
@@ -4104,7 +4174,9 @@ void LauncherUi::ApplyDataFolder(const std::filesystem::path& picked) {
   std::error_code ec;
   std::string message;
   const std::string inside = GenericPathUtf8(from) + "/";
-  if (to == from || std::filesystem::equivalent(to, from, ec)) {
+  if (const std::string game = RunningGame(); !game.empty()) {
+    message = CloseFirst(game, german_);  // it would go on saving in the old folder
+  } else if (to == from || std::filesystem::equivalent(to, from, ec)) {
     message = german_ ? "Das ist schon der Ordner f\xC3\xBCr Spielst\xC3\xA4nde und Figuren" : "That is the data folder already";
   } else if (GenericPathUtf8(to).starts_with(inside)) {
     message = german_ ? "Der neue Ordner kann nicht im alten liegen" : "The new folder can't be inside the old one";
@@ -4115,7 +4187,7 @@ void LauncherUi::ApplyDataFolder(const std::filesystem::path& picked) {
              std::string(reinterpret_cast<const char*>(to.u8string().c_str())));
       return;
     }
-    message = (german_ ? "Geht nicht: " : "Not possible: ") + error;
+    message = (german_ ? "Geht nicht: " : "Not possible: ") + DataMoveText(error, german_);
   }
   if (hub_screen_.is_open()) {
     hub_screen_.ShowMessage(message);
@@ -4219,7 +4291,9 @@ void LauncherUi::ApplyInstallRoot(const std::filesystem::path& chosen) {
 void LauncherUi::TogglePortableData() {
   const std::filesystem::path portable = skylanders::PortableFolder();
   std::string message;
-  if (!portable.empty() && portable != launcher_dir_) {
+  if (const std::string game = RunningGame(); !game.empty()) {
+    message = CloseFirst(game, german_);
+  } else if (!portable.empty() && portable != launcher_dir_) {
     // Turned on in a folder above the launcher's: off there, by hand.
     const std::string where = reinterpret_cast<const char*>(portable.u8string().c_str());
     message = std::string(skylanders::kPortableMarker) + (german_ ? " liegt in " + where + ": dort l\xC3\xB6schen"
@@ -4249,7 +4323,7 @@ void LauncherUi::TogglePortableData() {
       std::error_code ec;
       std::filesystem::rename(aside, to, ec);
     }
-    message = (german_ ? "Geht nicht: " : "Not possible: ") + error;
+    message = (german_ ? "Geht nicht: " : "Not possible: ") + DataMoveText(error, german_);
   }
   if (hub_screen_.is_open()) {
     hub_screen_.ShowMessage(message);
@@ -4288,7 +4362,7 @@ void LauncherUi::TakeDataMove() {
   }
   if (!error.empty()) {
     HubWarn("data folder: the move failed: " + error);
-    message = (german_ ? "Verschieben fehlgeschlagen: " : "The move failed: ") + error;
+    message = (german_ ? "Verschieben fehlgeschlagen: " : "The move failed: ") + DataMoveText(error, german_);
   } else if (!told) {
     HubWarn("data folder: copied to " + to + ", but the pointer file couldn't be written");
     message = german_ ? "Kopiert, aber die Spiele lie\xC3\x9F" "en sich nicht umstellen" : "Copied, but the games couldn't be switched to the new folder";
@@ -4404,11 +4478,18 @@ bool LauncherUi::DrawOldData(float width, float height) {
   ImGui::End();
   if (yes || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
     const int deleted = DeleteOldData(old_data_);
-    char line[120];
-    if (deleted == 1) {
-      std::snprintf(line, sizeof(line), "%s", german_ ? "1 alter Ordner gel\xC3\xB6scht" : "1 old folder deleted");
+    char line[200];
+    if (deleted < int(old_data_.size())) {
+      std::snprintf(line, sizeof(line),
+                    german_ ? "%d von %d alten Ordnern sind im Papierkorb. Die anderen haben etwas Neueres oder sind in Benutzung."
+                            : "%d of %d old folders are in the recycle bin. The others hold something newer or are in use.",
+                    deleted, int(old_data_.size()));
+    } else if (deleted == 1) {
+      std::snprintf(line, sizeof(line), "%s",
+                    german_ ? "Der alte Ordner ist jetzt im Papierkorb" : "The old folder is in the recycle bin now");
     } else {
-      std::snprintf(line, sizeof(line), german_ ? "%d alte Ordner gel\xC3\xB6scht" : "%d old folders deleted", deleted);
+      std::snprintf(line, sizeof(line),
+                    german_ ? "%d alte Ordner sind jetzt im Papierkorb" : "%d old folders are in the recycle bin now", deleted);
     }
     ShowToast(line);
     old_data_.clear();
@@ -4438,6 +4519,15 @@ void LauncherUi::StartDownload(const std::string& url, const std::filesystem::pa
   std::thread([work = work_, url, file, sha256] {
     work->download = DownloadFile(url, file, &work->progress, &work->cancel, sha256) ? 2 : 3;
   }).detach();
+}
+
+static std::string SetupDidNotStart(bool german) {
+#ifdef _WIN32
+  return german ? "Windows hat den Installer nicht gestartet. Sieh in Windows-Sicherheit > Schutzverlauf nach, ob er dort gesperrt wurde."
+                : "Windows didn't start the installer. Look in Windows Security > Protection history whether it was blocked there.";
+#else
+  return german ? "Der Installer lie\xC3\x9F sich nicht starten." : "The installer couldn't be started.";
+#endif
 }
 
 bool LauncherUi::BeginInstall(size_t game, bool update) {
@@ -4479,8 +4569,11 @@ void LauncherUi::UpdateDownload() {
   if (state == 3 || !BeginInstall(game, work_->update)) {
     HubWarn("download: " + std::string(AllGames()[game].name_en) + (state == 3 ? ": the download failed" : ": its setup didn't start"));
     if (update_total_ && work_->update) update_failed_.push_back(name);
-    error_ = name + (german_ ? ": Der Download ist fehlgeschlagen" : ": the download failed");
-    ShowNotice(NoticeKind::kBad, 8.0);
+    install_note_ = state != 3 ? SetupDidNotStart(german_)
+                    : german_  ? "Der Download hat nicht geklappt. Pr\xC3\xBC" "f deine Internetverbindung und versuch es noch einmal."
+                               : "The download failed. Check your internet connection, then try again.";
+    error_ = name + ": " + install_note_;
+    ShowNotice(NoticeKind::kBad, 10.0);
   }
 }
 
@@ -4711,12 +4804,14 @@ bool LauncherUi::DrawScreens(float width, float height) {
       }
       return true;
     }
-    setup_.Draw(width, height, {&found_, &setups_, InstallPending(), &import_});
+    const bool asking = LookForSetups();
+    setup_.Draw(width, height, {&found_, &setups_, InstallPending(), &import_, install_note_, asking});
     // It says what comes next; the launcher's own install and disc import do it.
     // Its disc waits while a packed update is unpacked: the job stays there until it is taken.
     const SetupScreen::Job job = title_update_.running() ? SetupScreen::Job{} : setup_.TakeJob();
     if (job.kind == SetupScreen::Job::Kind::kInstall && !install_process_ && job.game < setups_.size()) {
-      BeginInstall(job.game, false);
+      install_note_.clear();
+      if (!BeginInstall(job.game, false)) install_note_ = SetupDidNotStart(german_);
     } else if (job.kind == SetupScreen::Job::Kind::kImport && !import_.running()) {
 #ifdef __ANDROID__
       // The setup may have changed the games folder since the games were looked for: a disc not set up yet goes into
@@ -5392,12 +5487,12 @@ bool LauncherUi::DrawScreens(float width, float height) {
   // into its rom folder.
   if (!import_.running() &&
       (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false) || ImGui::IsKeyPressed(ImGuiKey_D, false))) {
-    OpenDiscBrowser();  // ISO files and unpacked discs alike, with the pad (file_browser.h)
+    ChooseDisc();
   }
   // O: the Windows dialog for a folder with an unpacked disc (dropping one on the window works too).
   if (!import_.running() && ImGui::IsKeyPressed(ImGuiKey_O, false) && !UnpackingUpdate()) {
     std::filesystem::path folder;
-    if (DiscImport::PickFolder(folder, german_)) import_.Start(folder, found_, german_);
+    if (DiscImport::PickFolder(folder, german_)) AddDisc(folder);
   }
   // The disc being set up, or what came of it, and a message (a game that didn't start, an update): DrawNotice below.
   const DiscImport::Phase phase = import_.phase();  // UpdateImport follows it
@@ -5431,7 +5526,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
       Text(dl, bold_, 20 * u, {a.x + text_x, a.y + 20 * u}, kGold, title);
       Hint(dl, bold_, hs, {a.x + text_x, a.y + 51 * u}, "X", Rgba(50, 120, 220), what, "D");
       if (over) dl->AddLine({a.x + text_x, a.y + 76 * u}, {a.x + text_x + hint_w, a.y + 76 * u}, kGold, 1.5f * u);
-      if (over && Pressed()) OpenDiscBrowser();
+      if (over && Pressed()) ChooseDisc();
       notice_y_ = b.y + 4 * u;
     }
   }
@@ -5538,7 +5633,7 @@ bool LauncherUi::DrawScreens(float width, float height) {
   hx = Hint(dl, bold_, hs, {hx, hy}, "A", Rgba(70, 170, 70),
             place_ >= 0 || top_focus_ >= 0 ? (german_ ? "\xC3\x96" "ffnen" : "Open") : (german_ ? "Starten" : "Play"));
   hx = Hint(dl, bold_, hs, {hx, hy}, "Y", Rgba(220, 180, 40), german_ ? "Spiel einstellen" : "Game settings", "Tab");
-  hx = Hint(dl, bold_, hs, {hx, hy}, "X", Rgba(50, 120, 220), german_ ? "Disc einlesen" : "Add a disc", "D");
+  hx = Hint(dl, bold_, hs, {hx, hy}, "X", Rgba(50, 120, 220), german_ ? "Disc einlesen" : "Add the disc", "D");
   hx = Hint(dl, bold_, hs, {hx, hy}, "Back", Rgba(80, 90, 140), german_ ? "Profile" : "Profiles", "P");
   hx = Hint(dl, bold_, hs, {hx, hy}, "B", Rgba(200, 60, 60),
             import_.running() ? (german_ ? "Einlesen abbrechen" : "Stop") : (german_ ? "Beenden" : "Quit"));

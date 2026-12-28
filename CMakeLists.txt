@@ -12,7 +12,7 @@ endif()
 
 # The launcher's version: the problem report names it, tools/package_installer.ps1 builds the
 # installer with it, and updates from GitHub Releases (#17) will compare against it.
-set(COREOFLIGHT_VERSION "0.9.0-beta.1")
+set(COREOFLIGHT_VERSION "0.9.0-beta.2")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -152,6 +152,7 @@ set(COREOFLIGHT_SOURCES
   src/handheld.cpp
   src/gpu_tier.cpp
   src/gpu_names.cpp
+  src/plain_errors.cpp
   src/portable.cpp
   src/language_import.cpp
   src/package_list.cpp
@@ -165,16 +166,40 @@ set(COREOFLIGHT_SOURCES
   ${PORTAL_DIR}/src/portal_rex/element_shape.cpp
   ${PORTAL_DIR}/src/portal_rex/stone_portal.cpp
   # The games' own report writes the same summary (problem_report.cpp).
+  ${PORTAL_DIR}/src/portal/mod_words.cpp
   ${PORTAL_DIR}/src/portal/problem_report_text.cpp
   # The rules of the runs (game_modes_ui.cpp): the same files and words as the games.
   ${PORTAL_DIR}/src/portal/run_logic.cpp
+  ${PORTAL_DIR}/src/portal/run_way_text.cpp
+  ${PORTAL_DIR}/src/portal/run_code.cpp
   ${IMGUI_DIR}/imgui.cpp
   ${IMGUI_DIR}/imgui_draw.cpp
   ${IMGUI_DIR}/imgui_tables.cpp
   ${IMGUI_DIR}/imgui_widgets.cpp
 )
 
-if(NOT WIN32)
+if(WIN32)
+  # The name and version in the file's properties. Windows wants four numbers there: 0.9.0-beta.1 is 0,9,0,1.
+  if(NOT COREOFLIGHT_VERSION MATCHES "^([0-9]+)[.]([0-9]+)[.]([0-9]+)(-beta[.]([0-9]+))?$")
+    message(FATAL_ERROR "COREOFLIGHT_VERSION ${COREOFLIGHT_VERSION}: expected x.y.z or x.y.z-beta.N")
+  endif()
+  set(COREOFLIGHT_VERSION_LAST 0)
+  if(CMAKE_MATCH_5)
+    set(COREOFLIGHT_VERSION_LAST ${CMAKE_MATCH_5})
+  endif()
+  set(COREOFLIGHT_VERSION_NUMBERS "${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},${COREOFLIGHT_VERSION_LAST}")
+  configure_file(src/version.rc.in ${CMAKE_CURRENT_BINARY_DIR}/version.rc @ONLY)
+  add_executable(coreoflight WIN32
+    ${COREOFLIGHT_SOURCES}
+    src/coreoflight.rc
+    ${CMAKE_CURRENT_BINARY_DIR}/version.rc
+    ${IMGUI_DIR}/backends/imgui_impl_win32.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp
+  )
+  # The pictures inside the exe: ninja doesn't see them through the .rc by itself.
+  file(GLOB_RECURSE COREOFLIGHT_UI_PICTURES CONFIGURE_DEPENDS assets/ui/*.png assets/ui/*.jpg)
+  set_source_files_properties(src/coreoflight.rc PROPERTIES OBJECT_DEPENDS "${COREOFLIGHT_UI_PICTURES}")
+else()
   # The same pictures inside the Linux program (and the Android app): every RCDATA line of the .rc as an .incbin with an entry in a table.
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/coreoflight.rc)
   file(STRINGS src/coreoflight.rc COREOFLIGHT_RC_PICTURES REGEX "^[0-9]+ RCDATA ")
@@ -452,6 +477,14 @@ if(BUILD_TESTING)
     target_link_libraries(coreoflight_wua_unpack_test PRIVATE LibArchive::LibArchive OpenSSL::Crypto Threads::Threads)
   endif()
   add_test(NAME wua_unpack COMMAND coreoflight_wua_unpack_test)
+  # The English messages from outside the launcher in plain words, both languages (plain_errors.cpp, error_text.h), with
+  # the library's own mod reader and folder copy making them: folders the test makes itself.
+  add_executable(coreoflight_plain_errors_test tests/plain_errors_test.cpp src/plain_errors.cpp
+                 ${PORTAL_DIR}/src/portal/mod_list.cpp ${PORTAL_DIR}/src/portal/mod_words.cpp)
+  target_include_directories(coreoflight_plain_errors_test PRIVATE src ${PORTAL_DIR}/src)
+  target_link_libraries(coreoflight_plain_errors_test PRIVATE skylanders_portal_figures)
+  target_compile_features(coreoflight_plain_errors_test PRIVATE cxx_std_20)
+  add_test(NAME plain_errors COMMAND coreoflight_plain_errors_test)
   # The packed title updates (stfs.cpp, title_update_import.cpp): packages the test makes itself.
   add_executable(coreoflight_title_update_test tests/title_update_import_test.cpp src/title_update_import.cpp src/stfs.cpp
                  src/xiso.cpp ${COREOFLIGHT_PLATFORM_SOURCES} src/hub_log.cpp)

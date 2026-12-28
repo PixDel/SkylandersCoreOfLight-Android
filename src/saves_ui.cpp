@@ -336,7 +336,7 @@ void SavesScreen::Draw(float width, float height) {
     const bool ok = BackupSave(ActiveProfile(), game, slots_[size_t(slot_)]);
     Load();
     Message(ok ? name + (german_ ? " gesichert" : " backed up")
-               : (german_ ? "Konnte nicht sichern: " : "Could not back it up: ") + LastSaveError(),
+               : (german_ ? "Konnte nicht sichern: " : "Could not back it up: ") + LastSaveErrorText(german_),
             ok ? NoticeKind::kGood : NoticeKind::kBad);
   }
 
@@ -380,7 +380,9 @@ void SavesScreen::Draw(float width, float height) {
     bx = Hint(dl, bold_, 22 * u, {bx, b.y - 52 * u}, "B", Rgba(200, 60, 60), german_ ? "Abbrechen" : "Cancel");
     if (Pressed(ImGuiKey_GamepadFaceDown, ImGuiKey_Enter)) {
       confirm_ = false;
-      if (running_game_ == int(game_)) {
+      Found found;
+      found.exe = exe_;
+      if (running_game_ == int(game_) || GameRuns(found)) {  // the second: started from its own shortcut
         Message(std::string(german_ ? "Schlie\xC3\x9F" "e zuerst " : "Close ") + (german_ ? game.name_de : game.name_en) +
                 (german_ ? "." : " first."), NoticeKind::kInfo);
       } else {
@@ -388,7 +390,8 @@ void SavesScreen::Draw(float width, float height) {
         const bool ok = RestoreSave(ActiveProfile(), game, s, c);
         Load();
         Message(ok ? name + (german_ ? " zur\xC3\xBC" "ckgeholt" : " brought back")
-                   : (german_ ? "Konnte nicht zur\xC3\xBC" "ckholen: " : "Could not bring it back: ") + LastSaveError(),
+                   : (german_ ? "Konnte nicht zur\xC3\xBC" "ckholen: " : "Could not bring it back: ") +
+                         LastSaveErrorText(german_),
                 ok ? NoticeKind::kGood : NoticeKind::kBad);
       }
     } else if (back) {

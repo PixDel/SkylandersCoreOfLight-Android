@@ -13,6 +13,9 @@
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0-dev"
 #endif
+#ifndef MyAppVersionNumbers
+  #define MyAppVersionNumbers "0.0.0.0"
+#endif
 #define MyAppName "Core of Light"
 #define MyAppExeName "coreoflight.exe"
 
@@ -22,6 +25,11 @@ AppId={{1FA9E74A-00AA-4AFF-9258-23027F2EB131}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
+; The setup's own file properties; the four numbers come from package_installer.ps1.
+VersionInfoVersion={#MyAppVersionNumbers}
+VersionInfoProductName={#MyAppName}
+VersionInfoProductTextVersion={#MyAppVersion}
+VersionInfoDescription={#MyAppName} Setup
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
@@ -50,16 +58,18 @@ english.UninstallSaves=Saves, achievements and profiles
 english.UninstallFigures=The figures (Skylanders\Figures: levels, gold, hats)
 english.UninstallData=Pictures, HD textures, save backups and the launcher's settings
 english.UninstallKeep=Whatever isn't ticked stays.
+english.AntivirusTookIt=Your antivirus program took the new version of Core of Light away, most likely a false alarm. The version you had before is back, and your saves and figures were not touched.%n%nTo get the new one: in Windows Security open Virus & threat protection > Protection history, choose the entry and then Actions > Restore, and update again.
 german.UninstallTitle=Core of Light deinstallieren
 german.UninstallIntro=Core of Light selbst wird entfernt. Was soll mit weg?
 german.UninstallGames=Auch die Spiele (alle sechs Recompiled-Spiele und ihre eingelesenen Discs)
 german.UninstallSaves=Spielstände, Erfolge und Profile
 german.UninstallFigures=Die Figuren (Skylanders\Figures: Level, Gold, Hüte)
-german.UninstallData=Bilder, HD-Texturen, Sicherungen der Spielstände und die Hub-Einstellungen
+german.UninstallData=Bilder, HD-Texturen, Sicherungen der Spielstände und die Einstellungen von Core of Light
 german.UninstallKeep=Was nicht angehakt ist, bleibt.
+german.AntivirusTookIt=Dein Virenschutz hat die neue Version von Core of Light entfernt, sehr wahrscheinlich ein Fehlalarm. Deine vorherige Version ist wieder da, Spielstände und Figuren wurden nicht angefasst.%n%nSo bekommst du die neue: Öffne in der Windows-Sicherheit Viren- & Bedrohungsschutz > Schutzverlauf, wähle den Eintrag und dann Aktionen > Wiederherstellen, und starte das Update noch einmal.
 
 [Files]
-Source: "staging\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: KeepOldLauncher
 ; The Visual C++ runtime next to the exe (copied from the maintainer's Visual Studio install by
 ; the packaging script, redistributable under Microsoft's VC++ Redistributable license).
 Source: "staging\*.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -69,7 +79,7 @@ Source: "staging\fonts\*"; DestDir: "{app}\fonts"; Flags: ignoreversion
 ; The notices of the code built into the exe (Dear ImGui, zstd, ZArchive; tools\package_installer.ps1).
 Source: "staging\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 ; The online co-op add-on (Play together), a program of its own the launcher starts.
-Source: "staging\coop\*"; DestDir: "{app}\coop"; Flags: ignoreversion
+Source: "staging\coop\*"; DestDir: "{app}\coop"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "staging\games\*.exe"; DestDir: "{app}\games"; Flags: ignoreversion skipifsourcedoesntexist
 
 [InstallDelete]
@@ -87,20 +97,17 @@ Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
-; An update the launcher started (/SILENT /RELAUNCH=1): it quit for it, so it comes back.
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: Relaunch
+; An update the launcher started comes back by itself: keep_old.iss.
 
 [UninstallDelete]
+Type: files; Name: "{app}\{#MyAppExeName}.old"
 Type: dirifempty; Name: "{app}\games"
 ; The launcher's own caches: the releases it knew, the setups it downloaded, the exports' scratch.
 Type: filesandordirs; Name: "{localappdata}\CoreOfLight"
 Type: filesandordirs; Name: "{%TEMP}\CoreOfLight"
 
 [Code]
-function Relaunch: Boolean;
-begin
-  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
-end;
+#include "keep_old.iss"
 
 // --- Uninstall: what goes along (the owner's wish, 2026-10-23) -----------------------------------
 
@@ -232,9 +239,10 @@ begin
   end;
 end;
 
-// A game's own uninstaller, silently, then its folder with the disc it was given (its
-// uninstaller keeps rom\ in a silent run). Inno's uninstaller hands over to a copy of itself, so
-// the uninstall entry going away is what says it is done.
+// A game's own uninstaller, silently, then what it leaves in its folder: the disc it was given (its
+// uninstaller keeps rom\ in a silent run), its logs and its settings file. The folder itself goes only
+// when nothing else is in it: somebody can have typed D:\Games in the game's own setup.
+// Inno's uninstaller hands over to a copy of itself, so the uninstall entry going away is what says it is done.
 procedure UninstallGame(I: Integer);
 var
   Key, Command, Folder: String;
@@ -250,7 +258,16 @@ begin
       Waited := Waited + 1;
     end;
   end;
-  if Folder <> '' then DelTree(RemoveBackslashUnlessRoot(Folder), True, True, True);
+  // The game is still installed (its uninstaller failed or was closed): it keeps its disc.
+  if RegKeyExists(HKCU, Key) then Exit;
+  if Folder = '' then Exit;
+  Folder := RemoveBackslashUnlessRoot(Folder);
+  // Plain names: a game put straight into a shared folder must not take somebody else's `rom` or logs along.
+  if FileExists(Folder + '\rom\default.xex') then DelTree(Folder + '\rom', True, True, True);
+  DelTree(Folder + '\logs\*recomp*', False, True, False);
+  RemoveDir(Folder + '\logs');
+  DelTree(Folder + '\*recomp.toml', False, True, False);
+  RemoveDir(Folder);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

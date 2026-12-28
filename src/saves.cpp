@@ -7,8 +7,11 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <iterator>
 #include <mutex>
+#include <string_view>
 
+#include "error_text.h"
 #include "games.h"
 #include "hub_log.h"
 #include "platform.h"
@@ -44,11 +47,12 @@ std::string RelativeSave(const SaveSlot& slot) {
          PathUtf8(slot.folder.filename());
 }
 
-std::string g_error;  // why the last copy failed (LastSaveError)
+ErrorText g_error;  // why the last copy failed (LastSaveError)
 
 bool Failed(const std::error_code& ec, const fs::path& path) {
   const std::u8string u8 = path.filename().u8string();
-  g_error = ec.message() + " (" + std::string(u8.begin(), u8.end()) + ")";
+  const std::string name(u8.begin(), u8.end());
+  g_error = FileError(ec.message() + " (" + name + ")", name, ec);
   return false;
 }
 
@@ -201,6 +205,66 @@ bool HasPhotosOf(const fs::path& copy, const SaveSlot& slot) {
   return true;
 }
 
+// The user data folder a save is in: <user data>\<profile>\<title id>\00000001\<save>.
+fs::path UserDataOf(const SaveSlot& slot) {
+  return slot.folder.parent_path().parent_path().parent_path().parent_path();
+}
+
+// The bytes of a small file; false when it isn't there or can't be read.
+bool SmallFile(const fs::path& file, std::string& bytes) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return false;
+  bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  return !in.bad();
+}
+
+// Those of a save's Boom 5000 files that are below `root` (the user data, or a copy), by their names from there on.
+std::vector<std::string> BoomFilesIn(const fs::path& root, const std::string& save) {
+  std::vector<std::string> names = BoomFileNames(save);
+  std::erase_if(names, [&](const std::string& name) {
+    std::error_code ec;
+    return !fs::is_regular_file(root / Utf8Path(name), ec);
+  });
+  return names;
+}
+
+// Copies them from `from` to `to`. The game replaces the file with two renames, so one can be gone between the look and the copy
+// of a save made while it runs: its other version is in the copy then.
+bool CopyBoomFiles(const fs::path& from, const fs::path& to, const std::string& save) {
+  for (const std::string& name : BoomFilesIn(from, save)) {
+    std::error_code ec, gone;
+    fs::create_directories((to / Utf8Path(name)).parent_path(), ec);
+    if (!ec) fs::copy_file(from / Utf8Path(name), to / Utf8Path(name), fs::copy_options::overwrite_existing, ec);
+    if (ec && fs::exists(from / Utf8Path(name), gone)) return Failed(ec, to / Utf8Path(name));
+  }
+  return true;
+}
+
+// Whether the copy has the slot's Boom 5000 parts as they are now: a pack can be bought without the save being written again.
+bool HasBoomFilesOf(const fs::path& copy, const SaveSlot& slot) {
+  for (const std::string& name : BoomFilesIn(UserDataOf(slot), slot.name)) {
+    std::string now, then;
+    if (!SmallFile(UserDataOf(slot) / Utf8Path(name), now)) continue;  // not to be read now: no reason for a copy every time
+    if (!SmallFile(copy / Utf8Path(name), then) || now != then) return false;
+  }
+  return true;
+}
+
+// The copy's Boom 5000 parts in the slot's place, when it has any. Both of its files or none: the .bak that is there belongs to
+// other parts.
+bool RestoreBoomFiles(const fs::path& copy, const SaveSlot& slot) {
+  const fs::path data = UserDataOf(slot);
+  const std::vector<std::string> ours = BoomFilesIn(copy, slot.name);
+  if (ours.empty()) return true;
+  if (!CopyBoomFiles(copy, data, slot.name)) return false;
+  for (const std::string& name : BoomFilesIn(data, slot.name)) {
+    std::error_code ec;
+    if (std::find(ours.begin(), ours.end(), name) == ours.end()) fs::remove(data / Utf8Path(name), ec);
+    if (ec) return Failed(ec, data / Utf8Path(name));
+  }
+  return true;
+}
+
 void SortSlots(std::vector<SaveSlot>& slots) {
   std::sort(slots.begin(), slots.end(), [](const SaveSlot& a, const SaveSlot& b) {
     if (a.options != b.options) return b.options;
@@ -276,7 +340,9 @@ std::string NowName() {
 
 }  // namespace
 
-std::string LastSaveError() { return g_error; }
+std::string LastSaveError() { return g_error.log; }
+
+std::string LastSaveErrorText(bool german) { return g_error.In(german); }
 
 fs::path BackupsDir(const Profile& p, const Game& game, bool update) {
   return SkylandersDir() / "Backups" / (std::string(game.key) + (update ? " update" : "")) /
@@ -288,6 +354,26 @@ bool IsOptionsFolder(const std::string& name) { return name.ends_with("OPTIONS")
 bool IsPhotoFolder(const std::string& name) {
   std::string slot, number;
   return SplitPhoto(name, slot, number);
+}
+
+std::vector<std::string> BoomFileNames(const std::string& save) {
+  constexpr std::string_view kGame = "SUPERCHARGERS_";  // its four slots; "SUPERCHARGERS_OPTIONS" is no game
+  if (save.size() != kGame.size() + 1 || !save.starts_with(kGame) || save.back() < '0' || save.back() > '3') return {};
+  const std::string file = std::string("boom5000/slot_") + save.back() + ".txt";
+  return {file, file + ".bak"};
+}
+
+bool SetBoomFilesAside(const fs::path& user_data, const std::string& save,
+                       const std::function<bool(const fs::path&, const fs::path&)>& move) {
+  const std::vector<std::string> names = BoomFileNames(save);
+  for (const std::string& name : BoomFilesIn(user_data, save)) {
+    const fs::path file = user_data / Utf8Path(names.front());
+    fs::path to = WithPathSuffix(file, ".old");
+    std::error_code ec;
+    for (int n = 2; fs::exists(to, ec) && n < 100; ++n) to = WithPathSuffix(file, ".old." + std::to_string(n));
+    if (fs::exists(to, ec) || !move(user_data / Utf8Path(name), to)) return false;
+  }
+  return true;
 }
 
 std::vector<SaveSlot> PhotosOf(const SaveSlot& slot) {
@@ -459,6 +545,7 @@ bool BackupSave(const Profile& p, const Game& game, const SaveSlot& slot, const 
     ok = Unfinished(photo) ? CopyTree(pending, photo_to) : CopySave(photo, photo_to);
     if (!ok) break;
   }
+  ok = ok && CopyBoomFiles(UserDataOf(slot), to, slot.name);
   if (!ok) {
     // A copy that fails half way is deleted again: ListCopies would offer its empty package as a copy to put back.
     fs::remove_all(to, ec);
@@ -517,8 +604,19 @@ bool RestoreSave(const Profile& p, const Game& game, const SaveSlot& slot, const
       const SaveSlot photo = PhotoSlot(slot, PathUtf8(from.filename()));
       if (fs::exists(photo.folder, ec) && !BackupSave(p, game, photo, "before-restore")) return false;
     }
+    // So are the Boom 5000 parts that are left of it, when the copy brings its own.
+    auto move = [](const fs::path& from, const fs::path& to) {
+      std::error_code why;
+      fs::rename(from, to, why);
+      return !why || Failed(why, from);
+    };
+    if (!BoomFilesIn(copy.folder, slot.name).empty() && !HasBoomFilesOf(copy.folder, slot) &&
+        !SetBoomFilesAside(UserDataOf(slot), slot.name, move)) {
+      return false;
+    }
   }
-  return PutInPlace(copy.folder, slot) && RestorePhotos(p, game, slot, copy, copies);
+  // The parts first: when they can't be written, the save is still the one that was there.
+  return RestoreBoomFiles(copy.folder, slot) && PutInPlace(copy.folder, slot) && RestorePhotos(p, game, slot, copy, copies);
 }
 
 int AutoBackup(const Profile& p, const Game& game, const fs::path& exe, size_t keep) {
@@ -535,7 +633,8 @@ int AutoBackup(const Profile& p, const Game& game, const fs::path& exe, size_t k
       return autos;
     };
     std::vector<SaveCopy> autos = automatic();
-    if (!autos.empty() && autos.front().written >= slot.written && HasPhotosOf(autos.front().folder, slot)) {
+    if (!autos.empty() && autos.front().written >= slot.written && HasPhotosOf(autos.front().folder, slot) &&
+        HasBoomFilesOf(autos.front().folder, slot)) {
       continue;  // unchanged since
     }
     if (!BackupSave(p, game, slot, "auto")) continue;

@@ -60,6 +60,7 @@ add_library(skylanders_portal_figures STATIC
   ${PORTAL_DIR}/src/portal/soul_gem_cache.cpp
   ${PORTAL_DIR}/src/portal/soul_gem_view.cpp
   ${PORTAL_DIR}/src/portal/trap_villain.cpp
+  ${PORTAL_DIR}/src/portal/whole_file.cpp
   ${COREOFLIGHT_ANDROID_DIR}/third_party/aes_128/aes.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/android/md5_buffer.c
 )

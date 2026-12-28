@@ -83,10 +83,12 @@ exe and gets out of the way while the game runs; no game needs it.
   the cards "Wird aktualisiert ..." / "Update wartet ..."; a queued game can't be started meanwhile,
   a running one waits until it has ended, and at the end "Alle Spiele sind aktualisiert" or which
   weren't. A newer launcher comes last (it restarts). **"Spiele automatisch aktualisieren"** (#27,
-  a launcher setting, on by default) puts the games' updates into that queue without asking, after
-  the daily check and at a start when the last check found some ("Spiele werden aktualisiert:
+  a launcher setting, on by default) puts the games' updates into that queue without asking, as
+  soon as a check finds some and at a start when the last check found some ("Spiele werden aktualisiert:
   Giants, Trap Team" at the bottom right); off, they wait on the cards. Developer builds are never
-  updated (no version). **"Nach Updates suchen"** in the launcher's
+  updated (no version). The launcher checks by itself at its start when the last check is over six hours
+  old, and also when a disc was set up, a game ended with an error or Play together was opened (these at
+  most every ten minutes). **"Nach Updates suchen"** in the launcher's
   settings shows "Suche nach Updates ..." at the bottom right of every screen, then "Kein neues
   Update" or "Updates gefunden" with each game's versions and "Herunterladen" (the same queue; its
   progress at the bottom right while another screen is open). Checked in scratch with stand-in
@@ -268,7 +270,9 @@ exe and gets out of the way while the game runs; no game needs it.
   since its last automatic copy (a save is about 100 KB; the newest 10 automatic copies of each
   stay). Checked on a copy of the documents: back up, restore the game's previous version, the
   automatic copies of all three saves at a game's start. A path over 260 characters fails with the
-  reason shown (it happened with a deep test folder).
+  reason shown (it happened with a deep test folder). SuperChargers with its title update keeps the Boom 5000's parts
+  beside the saves (`<user data>\boom5000\slot_<n>.txt`, the version before it as `.bak`): they go with their save into
+  every copy, back with it and into the ZIP of one game's saves. A copy without parts leaves the ones that are there.
 - **After a crash** (a game started from here ends with an error code): "<Spiel> wurde unerwartet
   beendet", the code, and A: Problem melden (the same report), B: Schließen. Checked by ending a
   running game from outside (code 0xFFFFFFFF).
@@ -377,7 +381,7 @@ exe and gets out of the way while the game runs; no game needs it.
   Back (R) opens the **Rangliste** (#13): the profile's Skylanders ranked by play time, gold,
   level (XP), upgrades, hero points, last played, and the best of each element, LB / RB to
   switch, medals for the first three, a line with the profile's total time and gold and the
-  element played most. All from the figure files (the games keep each figure's play time on it). The figure's
+  element played most. All from the figure files and the games' copies of the real toys (the games keep each figure's play time on it). The figure's
   hat shows by its game name, with its picture and bonuses: the games leave `hats.txt` and
   `hat-<n>.png` there too. A (Enter) on one of the owner's figures opens its **upgrade tree** as
   the games' details view has it: the attacks, basic upgrades, soul gem and Wow Pow, the two paths

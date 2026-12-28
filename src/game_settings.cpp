@@ -10,6 +10,7 @@
 
 #include "games.h"
 #include "hub_settings.h"
+#include "plain_errors.h"
 #include "platform.h"
 #ifdef __ANDROID__
 #include <chrono>
@@ -240,6 +241,13 @@ std::shared_ptr<GameSettings> FromJson(const Json& root) {
           }
         }
       }
+      // A row of the Mods page that can't be used says why in the library's English (plain_errors.h).
+      for (const auto& [option, assignments] : g.presets) {
+        if (assignments.empty() || assignments.front().cvar != "mods") continue;
+        g.help_en = ModHelpText(g.help_en, false);
+        g.help_de = ModHelpText(g.help_de, true);
+        break;
+      }
       if (g.cvar.empty() && g.presets.empty()) continue;
       page.settings.push_back(std::move(g));
     }
@@ -348,10 +356,10 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
     plain.en = "Try the plain picture";
     plain.de = "Schlichtes Bild testen";
     plain.help_en = "For a picture that looks wrong. Starts the game once without everything that makes it look better than "
-                    "on the Xbox 360. Go back to the place and look: is it right now?\n"
+                    "on the Xbox 360. Go back to the place: does it look right there?\n"
                     "\n"
                     "Write that into your report, it tells me where to look. Your settings stay as they are, and the next "
-                    "start is as always.";
+                    "start is as usual.";
     plain.help_de = "F\xC3\xBCr ein Bild, das falsch aussieht. Startet das Spiel einmal ohne alles, was es sch\xC3\xB6ner macht "
                     "als auf der Xbox 360. Geh zur selben Stelle und schau: Stimmt das Bild jetzt?\n"
                     "\n"
@@ -367,7 +375,7 @@ std::shared_ptr<GameSettings> Load(const fs::path& exe, const fs::path& workdir,
   check.en = "Check game files";
   check.de = "Spieldateien pr\xC3\xBC" "fen";
   check.help_en = "Checks that all of the game's files from your disc are there and whole. If something is missing, "
-                  "you see what, and you can set up the disc again.";
+                  "you see what, and you can add the disc again.";
   check.help_de = "Pr\xC3\xBC" "ft, ob alle Dateien des Spiels von deiner Disc da und vollst\xC3\xA4ndig sind. Fehlt "
                   "etwas, siehst du, was, und kannst die Disc noch einmal einlesen.";
   check.type = "action";
