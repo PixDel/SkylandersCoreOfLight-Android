@@ -16,7 +16,7 @@
 namespace coreoflight {
 
 struct HubSettings {
-  std::string language = "auto";  // "auto" (Windows' language), "german", "english"
+  std::string language = "auto";  // "auto" (the system's), or a name of texts::Languages(): "english", "french" ...
   bool figures_only_mine = true;  // the figure library opens on the owner's figures, not all
   bool figures_marks = true;      // Y marks a figure without a file as owned ("Hab ich")
   bool figures_progress = false;  // the library's tabs count the figures owned, "84/120" (#43)
@@ -27,6 +27,7 @@ struct HubSettings {
   bool fullscreen = false;        // the window fills the screen (F11 / Alt+Enter switch it too)
   bool auto_backup = true;        // the saves copied at a game's start, end and every 60 minutes
   bool auto_update_games = true;  // a game's update found by a check installs without asking (#27)
+  bool test_versions = false;     // updates of the testers' round too, a day before everybody else (updates.h IsTestAsset)
   std::string handheld = "auto";  // handheld mode (#39): "auto" (handheld.h DetectHandheld), "on", "off"
   bool setup_done = false;        // the first-run setup (setup_ui.h) finished or skipped
   bool ask_name = false;          // a first start that has no name for the main profile yet (profile_rules.h AsksForName)
@@ -48,6 +49,9 @@ constexpr int kHubControllerPage = 4;
 
 std::filesystem::path HubSettingsFile();
 HubSettings LoadHubSettings();
+// The menus' language with these settings, a name of texts::Languages(): for "auto" the system's when there is a file for it,
+// else English.
+std::string MenuLanguage(const HubSettings& settings);
 // Whether the menus are German with these settings.
 bool HubGerman(const HubSettings& settings);
 

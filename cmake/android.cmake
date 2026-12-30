@@ -40,6 +40,23 @@ target_include_directories(skylanders_alchemy PUBLIC ${PORTAL_DIR}/src)
 target_include_directories(skylanders_alchemy PRIVATE ${SKYLANDERS_STB_DIR})
 target_compile_features(skylanders_alchemy PUBLIC cxx_std_23)
 
+# The portal's lang/<language>.txt as bytes, as its CMakeLists.txt builds them into its libraries (src/portal/texts_files.h).
+set(portal_lang_bytes "")
+set(portal_lang_rows "")
+file(GLOB portal_lang_files CONFIGURE_DEPENDS "${PORTAL_DIR}/lang/*.txt")
+foreach(file IN LISTS portal_lang_files)
+  get_filename_component(name "${file}" NAME_WE)
+  file(READ "${file}" hex HEX)
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${hex}")
+  string(APPEND portal_lang_bytes "const unsigned char k_${name}[] = {${bytes}};\n")
+  string(APPEND portal_lang_rows "    {\"${name}\", k_${name}, sizeof(k_${name})},\n")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/portal_texts_files.cpp.new"
+     "#include \"portal/texts_files.h\"\n\nnamespace skylanders::texts {\nnamespace {\n${portal_lang_bytes}}  // namespace\n"
+     "extern const BuiltInFile kBuiltInFiles[] = {\n${portal_lang_rows}    {nullptr, nullptr, 0},\n};\n}  // namespace skylanders::texts\n")
+configure_file("${CMAKE_CURRENT_BINARY_DIR}/portal_texts_files.cpp.new" "${CMAKE_CURRENT_BINARY_DIR}/portal_texts_files.cpp" COPYONLY)
+
 # The figure files (the list as SKYLANDERS_PORTAL_FIGURE_SOURCES in its CMakeLists), with the bundled AES-128 and MD5 (no SKYLANDERS_PORTAL_CRYPTO_* define).
 add_library(skylanders_portal_figures STATIC
   ${PORTAL_DIR}/src/portal/data_folder.cpp
@@ -54,6 +71,7 @@ add_library(skylanders_portal_figures STATIC
   ${PORTAL_DIR}/src/portal/figures_folder_use.cpp
   ${PORTAL_DIR}/src/portal/menu_favourites.cpp
   ${PORTAL_DIR}/src/portal/one_copy.cpp
+  ${PORTAL_DIR}/src/portal/own_beside_toy.cpp
   ${PORTAL_DIR}/src/portal/save_area.cpp
   ${PORTAL_DIR}/src/portal/shared_files.cpp
   ${PORTAL_DIR}/src/portal/shared_progress.cpp
@@ -61,6 +79,8 @@ add_library(skylanders_portal_figures STATIC
   ${PORTAL_DIR}/src/portal/soul_gem_view.cpp
   ${PORTAL_DIR}/src/portal/trap_villain.cpp
   ${PORTAL_DIR}/src/portal/whole_file.cpp
+  ${PORTAL_DIR}/src/portal/texts.cpp
+  ${CMAKE_CURRENT_BINARY_DIR}/portal_texts_files.cpp
   ${COREOFLIGHT_ANDROID_DIR}/third_party/aes_128/aes.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/android/md5_buffer.c
 )
