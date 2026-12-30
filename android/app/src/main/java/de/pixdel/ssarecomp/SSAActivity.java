@@ -139,15 +139,24 @@ public class SSAActivity extends SDLActivity {
         return true;
     }
 
-    /** android_display_rate from the extra arguments or the settings file; 60 when not set, 0 = the system's. */
+    /**
+     * The display's rate for this start: android_display_rate from the extra arguments or the settings file (0 = the
+     * system's). Not set: 60, or 120 when the game's frame rate limit is above 60, as the picture could not show more.
+     */
     private int displayRate() {
-        java.util.regex.Pattern arg = java.util.regex.Pattern.compile("--android_display_rate=(\\d+)");
+        int rate = number("android_display_rate", -1);
+        if (rate >= 0) return rate;
+        return number("frame_rate_limit", 60) > 60 ? 120 : 60;
+    }
+
+    /** A number setting from the extra arguments, else the settings file, else {@code fallback}. */
+    private int number(String name, int fallback) {
         String extra = extra("args");
         if (extra != null) {
-            java.util.regex.Matcher m = arg.matcher(extra);
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("--" + name + "=(\\d{1,6})").matcher(extra);
             if (m.find()) return Integer.parseInt(m.group(1));
         }
-        java.util.regex.Pattern line = java.util.regex.Pattern.compile("^\\s*android_display_rate\\s*=\\s*(\\d+)");
+        java.util.regex.Pattern line = java.util.regex.Pattern.compile("^\\s*" + name + "\\s*=\\s*\"?(\\d{1,6})");
         try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(config()))) {
             for (String l; (l = r.readLine()) != null; ) {
                 java.util.regex.Matcher m = line.matcher(l);
@@ -155,7 +164,7 @@ public class SSAActivity extends SDLActivity {
             }
         } catch (Throwable ignored) {
         }
-        return 60;
+        return fallback;
     }
 
     private void preferDisplayRate(int rate) {
@@ -221,6 +230,8 @@ public class SSAActivity extends SDLActivity {
             args.add("--user_data_root=" + userData);
         }
         args.add("--config_file=" + config().getAbsolutePath());
+        // The game asks for the rate on its own surface too (rexglue, 60 by default): the same one.
+        if (displayRate() > 60) args.add("--android_display_rate=" + displayRate());
         // No gpu_backend here: the settings file chooses the renderer (Standard or New Vulkan), both run on Vulkan.
         // Mesa Turnip (MIT) for Adreno GPUs (Qualcomm's own driver draws the 3D scene flat): the one Core of Light
         // downloaded or took from a file into files/drivers (src/drivers.h). The game says it if it doesn't load.

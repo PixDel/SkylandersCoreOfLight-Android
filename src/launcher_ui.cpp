@@ -17,6 +17,9 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 
 #include "exit_code_text.h"
 #include "imgui.h"
@@ -3229,14 +3232,35 @@ struct RendererHint {
   std::string_view key;  // games.h Game::key
   const char* best;
   std::vector<RendererSpeed> speeds;
+  // The settings for the AYN Thor, shown there only (New Vulkan, measured 2026-12-30 without a limit while walking).
+  const char *look_en, *look_de, *fast_en, *fast_de;
 };
+
+bool OnAynThor() {
+#ifdef __ANDROID__
+  static const bool thor = [] {
+    char model[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.product.model", model);
+    return std::string_view(model) == "AYN Thor";
+  }();
+  return thor;
+#else
+  return false;
+#endif
+}
 
 const RendererHint* RendererHintFor(std::string_view key) {
   static const std::vector<RendererHint> hints = {
-      {"ssa", "New Vulkan", {{"First level", "Erstes Level", 42, 44}, {"Hub, walking around", "Hub-World, beim Laufen", 55, 50}}},
-      {"giants", "New Vulkan", {{"Hub", "Hub-World", 60, 60}}},
-      {"swapforce", "New Vulkan", {{"Hub", "Hub-World", 58, 58}}},
-      {"trapteam", "New Vulkan", {{"First level", "Erstes Level", 42, 41}}},
+      {"ssa", "New Vulkan", {{"First level", "Erstes Level", 42, 44}, {"Hub, walking around", "Hub-World, beim Laufen", 55, 50}},
+       "Original, 60 FPS", "Original, 60 FPS", "Sharp, 60 FPS (steadier)", "Scharf, 60 FPS (stabiler)"},
+      {"giants", "New Vulkan", {{"Hub", "Hub-World", 60, 60}},
+       "Original, 60 FPS", "Original, 60 FPS", "Original, 120 FPS (allow 120 Hz in Android)",
+       "Original, 120 FPS (120 Hz in Android erlauben)"},
+      {"swapforce", "New Vulkan", {{"Hub", "Hub-World", 58, 58}},
+       "Original, 60 FPS", "Original, 60 FPS", "the same, a smaller picture gains nothing",
+       "dasselbe, ein kleineres Bild bringt nichts"},
+      {"trapteam", "New Vulkan", {{"First level", "Erstes Level", 42, 41}},
+       "Sharp, 30 FPS", "Scharf, 30 FPS", "Performance, 60 FPS", "Leistung, 60 FPS"},
   };
   for (const RendererHint& hint : hints) {
     if (hint.key == key) return &hint;
@@ -3316,7 +3340,15 @@ bool LauncherUi::DrawRendererHint(float width, float height) {
                                "Einstellungen des Spiels unter Grafik, Zeile Renderer."
                              : "On your device the other one may run better. Best try both: in the game's settings under "
                                "Graphics, the Renderer row.";
-  dl->AddText(regular_, 20 * u, {left, y}, kWhite, text, nullptr, bw - 88 * u);
+  if (OnAynThor()) {
+    // Picture size and frame rate for this device instead of the general advice.
+    Text(dl, bold_, 20 * u, {left, y}, kGold, german_ ? "Beste Optik:" : "Best looks:");
+    Text(dl, regular_, 20 * u, {left + 150 * u, y}, kWhite, german_ ? hint->look_de : hint->look_en);
+    Text(dl, bold_, 20 * u, {left, y + 28 * u}, kGold, german_ ? "Mehr FPS:" : "More FPS:");
+    Text(dl, regular_, 20 * u, {left + 150 * u, y + 28 * u}, kWhite, german_ ? hint->fast_de : hint->fast_en);
+  } else {
+    dl->AddText(regular_, 20 * u, {left, y}, kWhite, text, nullptr, bw - 88 * u);
+  }
   const ImGuiIO& io = ImGui::GetIO();
   auto inside = [&](ImVec2 p, ImVec2 q) {
     return io.MousePos.x >= p.x && io.MousePos.x < q.x && io.MousePos.y >= p.y && io.MousePos.y < q.y;
