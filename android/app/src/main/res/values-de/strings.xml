@@ -12,4 +12,6 @@
     <string name="second_screen_back">Zurück</string>
     <string name="second_screen_versions">%1$d Versionen</string>
     <string name="second_screen_nothing_recent">Noch nichts gespielt</string>
+    <string name="second_screen_remove">Entfernen</string>
+    <string name="second_screen_remove_needs_update">Zum Entfernen braucht das Spiel ein Update</string>
 </resources>

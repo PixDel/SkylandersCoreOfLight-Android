@@ -36,7 +36,8 @@ import java.util.Set;
  * tabs (Recent, Favourites, one per game), a game tab's elements as the game's own symbols, and in each element
  * its characters in the menu's order. A character with several versions (Eye-Brawl, Series 2, LightCore...) is one
  * card; a tap shows its versions to pick from. A tap on a single version, or on a Recent entry, puts it on the
- * portal for player 1, as the portal menu's quick swap does; what is on the portal now is framed. The list and
+ * portal for player 1, as the portal menu's quick swap does; what is on the portal now is framed. A Recent entry
+ * held asks to go: a tap on it then takes it out of the list, a tap anywhere else keeps it. The list and
  * pictures come from the game (skylanders-portal portal_menu.cpp "Second screen", SecondScreenLibrary).
  *
  * The window never takes the focus (FLAG_NOT_FOCUSABLE): a controller keeps playing the game on the main screen
@@ -49,6 +50,7 @@ final class SecondScreen {
     private static native String nativeSecondScreenLibrary();
     private static native String nativeSecondScreenOnPortal();
     private static native void nativeSwapToFigures(int[] figures);
+    private static native boolean nativeForgetRecent(int index, int[] figures);  // game packages since 2026-12-31
     private static native int[] nativeFigurePicture(int id, int variant);
     private static native int[] nativeArtPicture(String key);
 
@@ -62,6 +64,7 @@ final class SecondScreen {
     private static final int FACE = Color.rgb(28, 47, 78);
     private static final int GOLD = Color.rgb(255, 204, 64);
     private static final int GOLD_SHADE = Color.argb(60, 255, 204, 64);
+    private static final int REMOVE = Color.rgb(255, 122, 110);
     private static final int WORD = Color.rgb(206, 214, 236);
     private static final int DIM = Color.rgb(180, 190, 215);
     private static final String[] ELEMENT_ORDER = {"element:magic", "element:earth", "element:water", "element:fire",
@@ -84,6 +87,7 @@ final class SecondScreen {
 
     /** A Recent entry: the figures that went on together. */
     private static final class Entry {
+        int index;  // its place in the game's list
         int[] figures;
         String name;
         final List<String> keys = new ArrayList<>();
@@ -116,6 +120,8 @@ final class SecondScreen {
     private final Set<String> onPortal = new HashSet<>();
     private int tab, row;
     private Character open;  // the character whose versions are shown, or null
+    private Entry leaving;  // the Recent entry that was held: the next tap on it removes it
+    private boolean touched;  // a finger is on the grid: no new pictures, drawing them would end a long press
     private boolean placedOnce;  // the tabs followed the figure on the portal once
     private boolean recentStale;  // Recent read again when it is shown next
     private Adapter adapter;
@@ -264,6 +270,17 @@ final class SecondScreen {
             grid.setOnItemClickListener((parent, view, position, id) -> {
                 if (position < shown.size()) tapped(shown.get(position));
             });
+            grid.setOnTouchListener((view, event) -> {
+                int action = event.getActionMasked();
+                touched = action != android.view.MotionEvent.ACTION_UP && action != android.view.MotionEvent.ACTION_CANCEL;
+                return false;
+            });
+            grid.setOnItemLongClickListener((parent, view, position, id) -> {
+                if (position >= shown.size() || !(shown.get(position) instanceof Entry)) return false;
+                leaving = (Entry) shown.get(position);
+                adapter.notifyDataSetChanged();
+                return true;
+            });
             LinearLayout.LayoutParams gridParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
             gridParams.topMargin = dp(8);
@@ -290,7 +307,28 @@ final class SecondScreen {
         recentStale = true;
     }
 
+    private void forget(Entry e) {
+        try {
+            boolean gone = nativeForgetRecent(e.index, e.figures);
+            Log.i(TAG, "second screen: " + e.name + (gone ? " out of Recent" : " not removed, the list has changed"));
+        } catch (UnsatisfiedLinkError error) {
+            Log.w(TAG, "second screen: this game version can't remove a Recent entry");
+            if (adapter != null) adapter.notifyDataSetChanged();
+            if (status != null) status.setText(texts.getString(R.string.second_screen_remove_needs_update));
+            return;
+        }
+        recentStale = true;
+        reloadRecent();
+    }
+
     private void tapped(Object item) {
+        if (leaving != null) {
+            Entry e = leaving;
+            leaving = null;
+            if (item == e) forget(e);
+            else if (adapter != null) adapter.notifyDataSetChanged();
+            return;
+        }
         if (item == BACK) {
             open = null;
             rebuild();
@@ -361,6 +399,7 @@ final class SecondScreen {
         } catch (RuntimeException ignored) {
         }
         presentation = null;
+        touched = false;
         adapter = null;
         status = null;
         tabBar = null;
@@ -410,6 +449,7 @@ final class SecondScreen {
         Tab t = null;
         Row r = null;
         Character ch = null;
+        int entries = 0;
         boolean more = false;  // a further kind of the tab before (its traps)
         for (String line : text.split("\n")) {
             String[] p = line.split("\t", -1);
@@ -483,6 +523,7 @@ final class SecondScreen {
                         ok = e.figures[i * 2] >= 0 && e.figures[i * 2 + 1] >= 0;
                         e.keys.add(f[0] + "-" + f[1]);
                     }
+                    e.index = entries++;
                     if (!ok) break;
                     e.name = p[2];
                     t.entries.add(e);
@@ -647,6 +688,7 @@ final class SecondScreen {
         Tab t = current();
         elementBar.removeAllViews();
         shown.clear();
+        leaving = null;
         if (t == null) {
             if (adapter != null) adapter.notifyDataSetChanged();
             return;
@@ -714,6 +756,7 @@ final class SecondScreen {
 
     // The pictures from the game, the shown ones first, a few each second (the game loads them in the background).
     private boolean loadPictures() {
+        if (touched) return true;
         boolean changed = false;
         int asked = 0;
         for (String e : ELEMENT_ORDER) {
@@ -797,6 +840,7 @@ final class SecondScreen {
             Object item = shown.get(position);
             count.setVisibility(View.GONE);
             if (item == BACK) {
+                image.setAlpha(1f);
                 image.setImageBitmap(null);
                 name.setText("← " + texts.getString(R.string.second_screen_back));
                 name.setTextColor(Color.WHITE);
@@ -817,6 +861,14 @@ final class SecondScreen {
                 name.setText(((Version) item).name);
             } else if (item instanceof Entry) {
                 name.setText(((Entry) item).name);
+            }
+            image.setAlpha(item == leaving ? 0.35f : 1f);
+            if (item == leaving) {
+                name.setText(texts.getString(R.string.second_screen_remove));
+                name.setTextColor(REMOVE);
+                image.setBackground(disc(FACE, 0, 0));
+                image.setForeground(disc(Color.TRANSPARENT, REMOVE, 4));
+                return cell;
             }
             boolean on = isOn(item);
             image.setBackground(disc(FACE, 0, 0));

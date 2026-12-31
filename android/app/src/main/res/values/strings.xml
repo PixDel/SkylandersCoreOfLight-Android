@@ -13,4 +13,6 @@
     <string name="second_screen_back">Back</string>
     <string name="second_screen_versions">%1$d versions</string>
     <string name="second_screen_nothing_recent">Nothing played yet</string>
+    <string name="second_screen_remove">Remove</string>
+    <string name="second_screen_remove_needs_update">Removing needs an update of the game</string>
 </resources>
