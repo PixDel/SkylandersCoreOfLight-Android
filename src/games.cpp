@@ -1018,11 +1018,15 @@ std::string BuildMark(const Found& found) {
   if (ec) return {};
   const auto time = fs::last_write_time(found.exe, ec);
   if (ec) return {};
-  return std::to_string(size) + " " + std::to_string(time.time_since_epoch().count());
+  return std::to_string(size) + " " + std::to_string(static_cast<long long>(time.time_since_epoch().count()));  // 128 bits wide in the NDK
 }
 }  // namespace
 
 bool PicturesBehind(size_t game, const Found& found) {
+#ifdef __ANDROID__
+  // A game can't run hidden here (an activity, not a program); it writes its pictures while it is played.
+  return false;
+#else
   if (game >= kGames.size()) return false;
   const fs::path dir = PicturesDir(game);
   std::error_code ec;
@@ -1038,6 +1042,7 @@ bool PicturesBehind(size_t game, const Found& found) {
   std::string asked;
   if (std::ifstream in(dir / "pictures-asked.txt"); in) std::getline(in, asked);
   return !now.empty() && asked != now;
+#endif
 }
 
 void PicturesAsked(size_t game, const Found& found) {
