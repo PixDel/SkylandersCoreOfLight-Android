@@ -316,6 +316,8 @@ en: Nothing imported: the game's saves are in use. Close the game and try again.
 pl: Nic nie zaimportowano: zapisy gry są w użyciu. Zamknij grę i spróbuj ponownie.
 
 [disc_import.cpp]
+en: Until then the game may crash.
+pl: Do tego czasu gra może się nagle zamykać.
 en: Xbox 360 disc (ISO)
 pl: Płyta Xbox 360 (ISO)
 en: All files
@@ -826,6 +828,8 @@ en: %d figure, %d played
 pl: Figurki: %d, używane: %d
 en: %d figures, %d played
 pl: Figurki: %d, używane: %d
+en: Not readable: %s
+pl: Nie do odczytania: %s
 en: Versions
 pl: Wersje
 en: Only mine
@@ -1130,6 +1134,10 @@ en: Yes, start again
 pl: Tak, zacznij od nowa
 
 [game_settings.cpp]
+en: Checks that all of the game's files from your disc are there and not damaged. It reads the whole game once, from a hard disk that takes a minute or two. If something is wrong, you see what, and you can add the disc again.
+pl: Sprawdza, czy wszystkie pliki gry z twojej płyty są na miejscu i nie są uszkodzone. Czyta raz całą grę, z dysku twardego trwa to minutę lub dwie. Jeśli coś jest nie tak, zobaczysz, co, i możesz dodać płytę jeszcze raz.
+en: Choose it again to stop.
+pl: Wybierz to jeszcze raz, aby zatrzymać.
 en: Graphics cache
 pl: Pamięć podręczna grafiki
 en: Worth a try when the picture shows errors after an update or after you changed a graphics setting.
@@ -1140,8 +1148,6 @@ en: For a picture that looks wrong. Starts the game once without everything that
 pl: Gdy obraz wygląda źle. Uruchamia grę raz bez wszystkiego, co poprawia obraz w porównaniu z Xbox 360. Wróć w to samo miejsce: czy tam wygląda dobrze?
 en: Check game files
 pl: Sprawdź pliki gry
-en: Checks that all of the game's files from your disc are there and whole. If something is missing, you see what, and you can add the disc again.
-pl: Sprawdza, czy wszystkie pliki gry z twojej płyty są na miejscu i w całości. Jeśli czegoś brakuje, zobaczysz, czego, i możesz dodać płytę jeszcze raz.
 en: Clear
 pl: Wyczyść
 en: Check
@@ -1358,6 +1364,20 @@ en: Dutch
 pl: niderlandzki
 
 [launcher_ui.cpp]
+en: Check stopped
+pl: Sprawdzanie zatrzymane
+en: Another game is still being checked
+pl: Trwa jeszcze sprawdzanie innej gry
+en: Not now: the game is running or something is being set up
+pl: Nie teraz: gra działa albo coś jest właśnie dodawane
+en: Saves and settings stay.
+pl: Zapisy i ustawienia zostają.
+en: Game files have changed
+pl: Pliki gry się zmieniły
+en: Damaged disc copy
+pl: Uszkodzona kopia płyty
+en: %s: checking the files ... ("Check" again stops)
+pl: %s: sprawdzanie plików ... ("Sprawdź" jeszcze raz zatrzymuje)
 en: was updated (
 pl: ma już nową wersję (
 en: is installed. A: add the disc
@@ -1682,10 +1702,6 @@ en: That isn't an extracted Wii U game (no archives folder) or a .wua.
 pl: To nie jest rozpakowana gra z Wii U (brak folderu archives) ani plik .wua.
 en: The name could not be saved
 pl: Nie udało się zapisać nazwy
-en: Everything's there (
-pl: Niczego nie brakuje (pliki:
-en: files)
-pl: w sumie)
 en: The game is already running: close it first
 pl: Gra już działa: najpierw ją zamknij
 en: Graphics cache cleared: the next start builds it again
@@ -2182,14 +2198,8 @@ en: Unpacking the update ...
 pl: Rozpakowywanie aktualizacji ...
 
 [whats_new.h]
-en: Ten more languages for the launcher and for my menus in the games.
-pl: Dziesięć nowych języków w launcherze i w moich menu w grach.
-en: Game mode: you see the rules of a run before it starts, and they stay as they are until it ends.
-pl: Tryb gry: widzisz zasady rozgrywki przed jej rozpoczęciem i nie zmieniają się one aż do końca.
-en: Playing online as a guest: your own favorites and last played Skylanders come along.
-pl: Gra online jako gość: twoje ulubione i ostatnio używane Skylandersy idą z tobą.
-en: Test versions: a new switch on the page Updates and help gives you the next round about a day early.
-pl: Wersje testowe: nowy przełącznik na stronie Aktualizacje i pomoc daje ci następną wersję mniej więcej dzień wcześniej.
+en: Import a language for Imaginators and the game speaks it right away, on every disc.
+pl: Zaimportuj język do Imaginators, a gra od razu będzie w nim mówić, z każdą płytą.
 
 [wiiu_figures.cpp]
 en: Getting the Wii U converter (
@@ -2289,3 +2299,21 @@ en: Cards from before about 2012 can't do it. With a newer one the current drive
 pl: Karty sprzed mniej więcej 2012 roku go nie obsługują. Przy nowszych często pomaga aktualny sterownik.
 en: %s can't start here
 pl: %s: nie można tu uruchomić
+
+[disc_contents.cpp]
+en: 1 of the game's files has changed since the disc was added: %s. Add the disc again.
+pl: 1 plik gry zmienił się od dodania płyty: %s. Dodaj płytę jeszcze raz.
+en: %s of the game's files have changed since the disc was added: %s. Add the disc again.
+pl: Pliki gry zmienione od dodania płyty (%s): %s. Dodaj płytę jeszcze raz.
+en: 1 file of your disc copy is damaged: %s. Dump the disc again and add the new copy.
+pl: 1 plik twojej kopii płyty jest uszkodzony: %s. Skopiuj płytę jeszcze raz i dodaj nową kopię.
+en: %s files of your disc copy are damaged: %s. Dump the disc again and add the new copy.
+pl: Uszkodzone pliki twojej kopii płyty (%s): %s. Skopiuj płytę jeszcze raz i dodaj nową kopię.
+en: (A mod you put in yourself can be the reason, too.)
+pl: (Powodem może być też mod dodany przez ciebie.)
+en: Everything's fine: %s files, exactly as on the disc
+pl: Wszystko w porządku, pliki: %s, dokładnie jak na płycie
+en: Found nothing damaged (%s files)
+pl: Nie znaleziono uszkodzeń (pliki: %s)
+en: Found nothing damaged (%s files). Core of Light doesn't know your edition of the disc exactly, so it can miss small damage.
+pl: Nie znaleziono uszkodzeń (pliki: %s). Core of Light nie zna dokładnie twojego wydania płyty, więc może przeoczyć drobne uszkodzenia.

@@ -12,7 +12,7 @@ endif()
 
 # The launcher's version: the problem report names it, tools/package_installer.ps1 builds the
 # installer with it, and updates from GitHub Releases (#17) will compare against it.
-set(COREOFLIGHT_VERSION "0.9.0-beta.3")
+set(COREOFLIGHT_VERSION "0.9.0-beta.5")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -90,7 +90,7 @@ coreoflight_zstd_flags(coreoflight_zarchive)
 
 # platform.cpp with the games' own reading of the Linux locale (LC_ALL, LC_MESSAGES, LANG): its
 # IsGermanOsLocale uses it, so the launcher's "auto" shows the language a game's "auto" picks (#239).
-set(COREOFLIGHT_PLATFORM_SOURCES src/platform.cpp ${PORTAL_DIR}/src/portal/system_locale.cpp)
+set(COREOFLIGHT_PLATFORM_SOURCES src/platform.cpp src/sha256.cpp ${PORTAL_DIR}/src/portal/system_locale.cpp)
 # lang/<language>.txt, the launcher's texts in further languages, as bytes (src/launcher_texts.cpp); written again only when a
 # file changes. The library builds its own the same way.
 set(lang_bytes "")
@@ -183,6 +183,10 @@ set(COREOFLIGHT_SOURCES
   src/data_move.cpp
   src/data_transfer.cpp
   src/game_files.cpp
+  src/disc_contents.cpp
+  src/disc_lists.cpp
+  src/archive_check.cpp
+  src/import_records.cpp
   src/handheld.cpp
   src/gpu_tier.cpp
   src/gpu_names.cpp
@@ -265,7 +269,7 @@ elseif(WIN32)
     ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp
   )
   # The pictures inside the exe: ninja doesn't see them through the .rc by itself.
-  file(GLOB_RECURSE COREOFLIGHT_UI_PICTURES CONFIGURE_DEPENDS assets/ui/*.png assets/ui/*.jpg)
+  file(GLOB_RECURSE COREOFLIGHT_UI_PICTURES CONFIGURE_DEPENDS assets/ui/*.png assets/ui/*.jpg assets/discs/*.txt)
   set_source_files_properties(src/coreoflight.rc PROPERTIES OBJECT_DEPENDS "${COREOFLIGHT_UI_PICTURES}")
 else()
   add_executable(coreoflight
@@ -375,6 +379,18 @@ if(BUILD_TESTING)
   target_include_directories(coreoflight_version_order_test PRIVATE src)
   target_compile_features(coreoflight_version_order_test PRIVATE cxx_std_20)
   add_test(NAME version_order COMMAND coreoflight_version_order_test)
+  # The disc files' contents (disc_contents.h, SuperChargers #28): made-up lists, archives and a folder of the test's own.
+  # A real disc folder can be given as an argument: every archive in it has to unpack.
+  add_executable(coreoflight_disc_contents_test tests/disc_contents_test.cpp src/disc_contents.cpp src/archive_check.cpp
+                 src/import_records.cpp src/sha256.cpp)
+  target_include_directories(coreoflight_disc_contents_test PRIVATE src)
+  target_compile_features(coreoflight_disc_contents_test PRIVATE cxx_std_20)
+  if(WIN32)
+    target_link_libraries(coreoflight_disc_contents_test PRIVATE skylanders_portal_figures skylanders_alchemy bcrypt)
+  else()
+    target_link_libraries(coreoflight_disc_contents_test PRIVATE skylanders_portal_figures skylanders_alchemy OpenSSL::Crypto Threads::Threads)
+  endif()
+  add_test(NAME disc_contents COMMAND coreoflight_disc_contents_test)
   # The groups the figure library marks in one go (mark_groups.h, #297), over the portal library's whole catalog.
   add_executable(coreoflight_mark_groups_test tests/mark_groups_test.cpp)
   target_include_directories(coreoflight_mark_groups_test PRIVATE src)
@@ -550,6 +566,9 @@ if(BUILD_TESTING)
   target_include_directories(coreoflight_profile_rules_test PRIVATE src)
   target_compile_features(coreoflight_profile_rules_test PRIVATE cxx_std_20)
   add_test(NAME profile_rules COMMAND coreoflight_profile_rules_test)
+  add_executable(coreoflight_card_lift_test tests/card_lift_test.cpp)
+  target_include_directories(coreoflight_card_lift_test PRIVATE src)
+  add_test(NAME card_lift COMMAND coreoflight_card_lift_test)
   # The Linux game install/update transaction (games.cpp, game_install.h): synthetic packages in a
   # scratch folder, no game or user data.
   if(NOT WIN32)

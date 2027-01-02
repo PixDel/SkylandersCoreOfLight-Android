@@ -18,6 +18,7 @@
 #include "key_names.h"
 #include "launcher_texts.h"
 #include "nxe_art.h"
+#include "portal/key_binds.h"
 #include "portal/setting_look.h"
 #include "textures.h"
 
@@ -302,6 +303,7 @@ void SettingsScreen::Step(int step) {
   // A key row (#156): A, left / right or a click wait for the key.
   if (s.type == "key") {
     listen_cvar_ = s.cvar;
+    listen_since_ = ImGui::GetTime();
     return;
   }
   if (s.slider_max > s.slider_min) {
@@ -414,7 +416,25 @@ void SettingsScreen::ListenForKey() {
       return;
     }
     std::string name = key == ImGuiKey_Delete ? row->key_default : SdkKeyName(key);
-    if (name.empty()) continue;  // a controller's or the mouse's, or one the games can't bind
+    if (name.empty()) continue;  // a controller's, or one the games can't bind
+    if (key != ImGuiKey_Delete) {
+      // As in the games' own menu: a click only takes the place of a click, and one row has it.
+      namespace binds = skylanders::portal::key_binds;
+      if (binds::IsClick(name)) {
+        // The second half of a double click on the row isn't meant as its key.
+        if (ImGui::GetTime() - listen_since_ < 0.4) continue;
+        for (GameSettingsPage& page : edit_->pages) {
+          for (GameSetting& s : page.settings) {
+            if (&s == row || s.cvar.rfind("keybind_", 0) != 0) continue;
+            const std::string after = binds::Without(s.value, name);
+            if (binds::Split(s.value) == binds::Split(after)) continue;
+            s.value = after;
+            NoteChange(s.cvar, s.category, s.type == "key" ? "string" : s.type, after);
+          }
+        }
+      }
+      name = binds::With(row->value, name);
+    }
     row->value = name;
     NoteChange(row->cvar, row->category, row->type == "key" ? "string" : row->type, name);
     confirm_discard_ = false;

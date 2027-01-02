@@ -12,10 +12,12 @@
 
 #include "launcher_style.h"
 #include "achievements_ui.h"
+#include "card_lift.h"
 #include "data_move.h"
 #include "data_transfer.h"
 #include "saves_ui.h"
 #include "coop_ui.h"
+#include "disc_contents.h"
 #include "disc_import.h"
 #include "drivers.h"
 #include "ds3_ui.h"
@@ -141,7 +143,7 @@ class LauncherUi {
   std::string shown_window_;
   double shown_since_ = 0;
   // How far each card is lifted (0 resting, 1 chosen), eased towards its target each frame.
-  std::vector<float> lift_;
+  std::vector<CardLift> lift_;
 
   std::filesystem::path launcher_dir_;
   bool portable_ = false;  // the portable launcher (portable.h): updates from its ZIP, not the setup
@@ -358,8 +360,11 @@ class LauncherUi {
   // SuperChargers (#77): the settings' "SuperChargers-Sprache" asks the same way, its languages from
   // another Xbox 360 disc of the game; the question and the browser are for it while this is set.
   bool language_for_sc_ = false;
+  void SetImportedLanguage(bool sc);  // the game's Language set to the one whose place an import took
+  std::string place_undone_;  // Imaginators' import being taken out: the language it sat in place of
   bool import_was_sc_ = false;  // the running / last import is SuperChargers': its end sets the game's language
   size_t ImaginatorsIndex() const;
+  bool OnlySpyroSetUp() const;
   bool ImaginatorsReady() const;  // installed with its Xbox 360 disc
   size_t SuperChargersIndex() const;
   bool SuperChargersReady() const;
@@ -422,6 +427,13 @@ class LauncherUi {
   // "Check game files" found something (#41): set the game's disc up again? Its text, or empty.
   bool DrawReimportQuestion(float width, float height);
   std::string ask_reimport_;
+  std::string reimport_title_;
+  // Its second part, the files' contents (game_files.h): a minute or more, beside everything else.
+  void CheckFiles();
+  void TakeContents(bool can_ask);
+  ContentsCheck contents_;
+  size_t contents_game_ = 0;
+  std::string contents_found_;  // its question, until the settings or the start screen are there to ask it
   // "Remove game" (Android): which game the question is for, -1 none; its saves kept unless the player says so.
   bool DrawRemoveQuestion(float width, float height);
   int ask_remove_ = -1;

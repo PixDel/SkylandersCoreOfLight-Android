@@ -1,13 +1,13 @@
 #include "platform.h"
 
 #include "portal/system_locale.h"
+#include "sha256.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <bcrypt.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #else
@@ -18,7 +18,6 @@
 #else
 #include <archive.h>
 #include <archive_entry.h>
-#include <openssl/evp.h>
 #endif
 #include <fcntl.h>
 #include <signal.h>
@@ -30,7 +29,6 @@
 #endif
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <cerrno>
 #include <atomic>
@@ -643,57 +641,13 @@ bool MakeExecutable(const fs::path& path) {
 std::string Sha256FileHex(const fs::path& path) {
   std::ifstream in(path, std::ios::binary);
   if (!in) return {};
-  static constexpr char kHex[] = "0123456789abcdef";
-#ifdef _WIN32
-  BCRYPT_ALG_HANDLE alg = nullptr;
-  BCRYPT_HASH_HANDLE hash = nullptr;
-  if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return {};
-  std::array<uint8_t, 32> digest{};
-  bool ok = BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) == 0;
-  std::vector<char> buffer(size_t(1) << 20);
-  while (ok && in) {
-    in.read(buffer.data(), std::streamsize(buffer.size()));
-    const auto got = size_t(in.gcount());
-    if (got > 0) ok = BCryptHashData(hash, reinterpret_cast<PUCHAR>(buffer.data()), ULONG(got), 0) == 0;
-  }
-  if (ok) ok = BCryptFinishHash(hash, digest.data(), ULONG(digest.size()), 0) == 0;
-  if (hash) BCryptDestroyHash(hash);
-  if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-#elif defined(__ANDROID__)
-  std::array<uint8_t, 32> digest{};
-  Sha_256 sha;
-  sha_256_init(&sha, digest.data());
+  Sha256 sha;
   std::vector<char> buffer(size_t(1) << 20);
   while (in) {
     in.read(buffer.data(), std::streamsize(buffer.size()));
-    const auto got = size_t(in.gcount());
-    if (got > 0) sha_256_write(&sha, buffer.data(), got);
+    sha.Add(buffer.data(), size_t(in.gcount()));
   }
-  sha_256_close(&sha);
-  const bool ok = true;
-#else
-  EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-  if (!ctx) return {};
-  std::array<uint8_t, 32> digest{};
-  unsigned int digest_len = 0;
-  bool ok = EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) == 1;
-  std::vector<char> buffer(size_t(1) << 20);
-  while (ok && in) {
-    in.read(buffer.data(), std::streamsize(buffer.size()));
-    const auto got = size_t(in.gcount());
-    if (got > 0) ok = EVP_DigestUpdate(ctx, buffer.data(), got) == 1;
-  }
-  if (ok) ok = EVP_DigestFinal_ex(ctx, digest.data(), &digest_len) == 1 && digest_len == digest.size();
-  EVP_MD_CTX_free(ctx);
-#endif
-  if (!ok) return {};
-  std::string hex;
-  hex.reserve(64);
-  for (uint8_t b : digest) {
-    hex.push_back(kHex[b >> 4]);
-    hex.push_back(kHex[b & 0xF]);
-  }
-  return hex;
+  return sha.Hex();
 }
 
 bool BinaryContainsString(const fs::path& file, std::string_view needle) {
